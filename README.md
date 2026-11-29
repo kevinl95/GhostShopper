@@ -41,29 +41,51 @@ An entry for Kiroween's Resurrection category.
 
 You need:
 
-- A Raspberry Pi with networking: Raspberry Pi 3 B+, 4, 5, or Zero 2 W, with a 64-bit Raspberry Pi OS (the image below is built from Raspberry Pi OS Lite arm64). The Pi only runs the listener and the agent service. The browser that reads PriceCrow runs in AWS, so a small Pi is enough.
-- One or more Dash buttons.
-- A Wi-Fi network you control, and a router where you can add firewall rules.
+- A Raspberry Pi with networking: Raspberry Pi 3 B, 3 B+, 4, 5, or Zero 2 W, with a 64-bit Raspberry Pi OS (the image below is built from Raspberry Pi OS Lite arm64). The Pi only runs the listener and the agent service. The browser that reads PriceCrow runs in AWS, so a small Pi is enough; 1 GB of RAM is plenty. Use a proper 5 V 2.5 A (Pi 3) or better supply.
+- One or more Dash buttons. A button that sat in its box for years can have a flat battery (one AAA lithium cell inside the case). If the LED does not light at all, that is the likely cause.
+- A 2.4 GHz Wi-Fi network with WPA2 that you control, and a router where you can add firewall rules. Dash buttons cannot join 5 GHz-only or WPA3-only networks.
+- A laptop or desktop with Wi-Fi for button setup. Linux is tested (Fedora 44).
 
-**Network placement.** Put the Pi on the same local network segment (the same Wi-Fi or a bridged Ethernet LAN) as the buttons. The listener detects a press from the broadcast ARP probe and DHCP Request a button sends when it wakes, and broadcasts do not cross routers or separate VLANs. A guest network with client isolation hides them too.
+**Network placement.** Put the Pi on the same local network segment (the same Wi-Fi or a bridged Ethernet LAN) as the buttons. The listener detects a press from the broadcast ARP probe and DHCP Request a button sends when it wakes, and broadcasts do not cross routers or separate VLANs. A guest network with client isolation hides them too. On most home routers the Ethernet ports and the main Wi-Fi are one network, so the Pi can use either.
 
-**Put a button on Wi-Fi with `undash setup`.** This replaces the retired Amazon app:
+**Put a button on Wi-Fi with `undash setup`.** This replaces the retired Amazon app. Run it from your laptop:
 
-1. Hold the button for about 6 seconds until the LED pulses blue. It now runs an access point named **Amazon ConfigureMe**.
-2. Join that network from the Pi or a laptop with GhostShopper installed.
-3. Run:
+1. Install the CLI once, from a clone of this repository:
 
    ```
-   undash setup --ssid "YourWiFi"
+   python3 -m venv .venv
+   .venv/bin/pip install -e ".[pi]"
    ```
 
-   It asks for the Wi-Fi password (or reads it from stdin with `--password-stdin`), sends it to the button at `http://192.168.0.1/`, and prints the serial number, MAC address, firmware version, and battery level shown on the button's page. The password is not written to any file or log.
+   `undash` is then at `.venv/bin/undash`. Run `source .venv/bin/activate` if you want to type plain `undash`.
 
-4. Rejoin your normal network. Add the printed MAC to `config.yaml`.
+2. Hold the button for about 6 seconds until the LED pulses blue, then let go. A short press does not start setup: it blinks white, then red, because the button has no Wi-Fi saved yet. While the LED pulses blue, the button runs an open access point named **Amazon ConfigureMe**.
+3. Join that network. Laptops cache Wi-Fi scans, so if it does not show up, rescan (on Linux: `nmcli dev wifi rescan`, then `nmcli dev wifi list | grep -i amazon`).
+4. Run this soon after joining, because setup mode times out after a few minutes (hold the button for 6 seconds again if it does):
 
-If you set a button up some other way, press it once and run `sudo undash discover` on the Pi to list the MACs of presses that are not in your config (`sudo`, because the press log belongs to the service user). `undash discover --pcap capture.pcap` works on a saved capture instead.
+   ```
+   .venv/bin/undash setup --ssid "YourWiFi"
+   ```
 
-The button page format differs between hardware revisions and was not available to test against. If a value prints as "not shown", the button still received the Wi-Fi settings; open an issue with the page text so the parser can be fixed.
+   It asks for the Wi-Fi password (or reads it from stdin with `--password-stdin`). It reads the button's Device Info page at `http://192.168.0.1/`, sends the Wi-Fi settings, and prints the serial number, MAC address (in the `aa:bb:cc:dd:ee:ff` form the config uses), firmware version, and battery level. The password is not written to any file or log.
+
+5. Rejoin your normal network. Add the printed MAC to `config.yaml`, and to the router block rule below.
+
+After setup, a normal press blinks white and then usually red. Red is expected: the button joins your Wi-Fi, then fails to reach Amazon's retired service. The join is all GhostShopper needs.
+
+**Finding a MAC another way.** If you set a button up some other way, press it once and run `sudo undash discover` on the Pi to list the MACs of presses that are not in your config (`sudo`, because the press log belongs to the service user). Before the Pi is running, capture a press from your laptop while it is on the same Wi-Fi:
+
+```
+nmcli -t -f DEVICE,TYPE dev | grep wifi          # your Wi-Fi interface, e.g. wlp2s0
+sudo tcpdump -i <wifi-iface> -w /tmp/dash.pcap 'arp or udp port 67 or udp port 68'
+# press the button, wait 10 seconds, then Ctrl-C
+sudo chown $USER /tmp/dash.pcap
+.venv/bin/undash discover --pcap /tmp/dash.pcap --config config.yaml
+```
+
+An empty list means the button did not join your Wi-Fi: check the password, and that the network offers 2.4 GHz with WPA2.
+
+The Device Info page parser is tested against a button with firmware `40018220_US`. Other hardware revisions may lay the page out differently. If a value prints as "not shown", the button still received the Wi-Fi settings. Save the page with `curl -s http://192.168.0.1/ -o dash-page.html` while the button is in setup mode (this request sends no settings) and open an issue with it, with your serial and MAC removed.
 
 ## Block the buttons from the internet
 
@@ -173,18 +195,60 @@ Expected: `allowed`, `allowed`, `implicitDeny`, then `implicitDeny` for `StartBr
 
 ## Pi setup
 
-**Flash the image.** Download `ghostshopper-*.img.xz` from a [GitHub release](../../releases) (or from the artifacts of a manual `image` workflow run) and write it with Raspberry Pi Imager. Use Imager's OS customization, if it offers it for this image, to set Wi-Fi, a user, and SSH; otherwise connect the Pi with Ethernet for the first boot. The image contains the listener, the agent service and the `undash` CLI in `/opt/ghostshopper/venv`, two systemd units, and no secrets.
+The image contains the listener, the agent service and the `undash` CLI in `/opt/ghostshopper/venv`, two systemd units, and no secrets. You can write `config.yaml` and the env file on your laptop first and copy them over once the Pi is up.
 
-**Configure:**
+**1. Flash the image.** Download `ghostshopper-*.img.xz` from a [GitHub release](../../releases) (or from the artifacts of a manual `image` workflow run) and write it with Raspberry Pi Imager (**Choose OS → Use custom**). When Imager offers OS customization, use it to set a hostname (for example `ghostshopper`), your own user and password, Wi-Fi, and SSH. Then skip to step 3.
+
+**2. Without Imager's customization.** You can write the image with `dd` instead (replace `sdX` with your card, and check it first with `lsblk`):
 
 ```
-sudo cp /etc/ghostshopper/config.example.yaml /etc/ghostshopper/config.yaml
-sudo nano /etc/ghostshopper/config.yaml        # buttons, ntfy, buyer.* from the stack outputs
-sudo nano /etc/ghostshopper/env                # secrets, see below
+xz -dc ghostshopper-*.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+```
+
+For Wi-Fi, re-insert the card and edit `wifi.nmconnection` on the small `bootfs` partition: uncomment every line below the first and set `ssid=` and `psk=`. The Pi copies this file into NetworkManager on every boot, and the password stays readable on that partition. Or plug the Pi into Ethernet instead.
+
+Without customization the image has the CustomPiOS defaults: hostname `ghostshopperos`, user `pi`, password `raspberry`, SSH on. Change the password at first login with `passwd`.
+
+**3. Boot and log in.** The first boot takes a few minutes while the root partition grows. Find the Pi in your router's device list, or try `<hostname>.local`:
+
+```
+ssh <user>@ghostshopper.local
+```
+
+If you set your own user in Imager, check that the default `pi` account is not also there with the known password: `getent passwd pi`. If it is, run `sudo passwd -l pi` to lock it.
+
+**4. Copy your config and secrets.** Write `config.yaml` (see [Configuration and filter rules](#configuration-and-filter-rules)) and an env file (see [Environment variables](#environment-variables)) on your laptop. The env file is plain `NAME=value` lines without `export`, which is the format systemd reads. Then:
+
+```
+scp config.yaml ghostshopper.env <user>@ghostshopper.local:/tmp/
+```
+
+On the Pi:
+
+```
+sudo install -o root -g root -m 0644 /tmp/config.yaml /etc/ghostshopper/config.yaml
+sudo install -o root -g ghostshopper -m 0640 /tmp/ghostshopper.env /etc/ghostshopper/env
+rm /tmp/config.yaml /tmp/ghostshopper.env
 sudo systemctl restart ghostshopper-agent ghostshopper-listener
+systemctl status ghostshopper-agent ghostshopper-listener
 ```
+
+Set the ownership on the Pi rather than copying onto the card from your laptop: the `ghostshopper` group exists only on the Pi.
 
 `/etc/ghostshopper/env` is readable by root and the `ghostshopper` service user only. The agent service reads its AWS credentials from this file and nowhere else; make sure the `ghostshopper` user has no `~/.aws/credentials`.
+
+**5. Check it.** Press a button and watch the agent's log:
+
+```
+journalctl -u ghostshopper-agent -f
+```
+
+A working press logs `press from <mac> accepted: order <id>`, and the pick notification follows about 30 to 40 seconds later. Lines you can ignore:
+
+- `skipped, unmet condition check ConditionPathExists=/etc/ghostshopper/config.yaml` from a boot before you copied the config. The services do not start without that file; the restart in step 4 starts them.
+- `ignored reply for order <id>: unknown` on the first start. With a new database, the agent asks ntfy for the latest message on the reply topic, which can be a reply from a test on another machine. It is for an order this Pi never made, so it is ignored.
+
+If a press logs nothing, run `sudo undash discover`: a MAC listed there reached the Pi but is not in `config.yaml` (or is written differently). If that list is empty too, the Pi and the button are not on the same network segment.
 
 **Without the image**, on any 64-bit Raspberry Pi OS:
 

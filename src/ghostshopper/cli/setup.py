@@ -85,22 +85,55 @@ def parse_info(body: str) -> ButtonInfo:
     return ButtonInfo(**found)
 
 
+def normalize_mac(value: str | None) -> str | None:
+    """'FCA6671EA964' or 'FC-A6-67-1E-A9-64' -> 'fc:a6:67:1e:a9:64'. Other text is kept."""
+    if value is None:
+        return None
+    digits = re.sub(r"[^0-9A-Fa-f]", "", value)
+    if len(digits) != 12 or not re.fullmatch(r"[0-9A-Fa-f:\-.\s]+", value):
+        return value
+    return ":".join(digits[i : i + 2] for i in range(0, 12, 2)).lower()
+
+
+def _merge(first: ButtonInfo, second: ButtonInfo) -> ButtonInfo:
+    info = ButtonInfo(**{k: getattr(first, k) or getattr(second, k) for k in FIELDS})
+    return ButtonInfo(info.serial, normalize_mac(info.mac), info.firmware, info.battery)
+
+
+UNREACHABLE = (
+    "The ConfigureMe access point at 192.168.0.1 is unreachable. Hold the button until "
+    "the LED pulses blue and join the 'Amazon ConfigureMe' Wi-Fi network first."
+)
+
+
 def configure(ssid: str, password: str, *, client: httpx.Client | None = None) -> ButtonInfo:
+    """Read the Device Info page, then send the Wi-Fi settings.
+
+    The info page comes first because the reply to the settings request is a different page
+    without the device details, and the button may close its access point after it.
+    """
     for name in ("httpx", "httpcore"):  # these log request URLs at INFO/DEBUG
         logging.getLogger(name).setLevel(logging.WARNING)
     own = client is None
     client = client or httpx.Client(timeout=TIMEOUT, headers={"User-Agent": USER_AGENT})
+    headers = {"User-Agent": USER_AGENT}
     try:
-        resp = client.get(setup_url(ssid, password), headers={"User-Agent": USER_AGENT})
-    except httpx.HTTPError:
-        # Deliberately drop the exception text: it can include the URL with the password.
-        raise Unreachable(
-            "The ConfigureMe access point at 192.168.0.1 is unreachable. Hold the button until "
-            "the LED pulses blue and join the 'Amazon ConfigureMe' Wi-Fi network first."
-        ) from None
+        try:
+            page = client.get(BUTTON_URL, headers=headers)
+        except httpx.HTTPError:
+            raise Unreachable(UNREACHABLE) from None
+        if page.status_code >= 400:
+            raise Unreachable(f"The button answered HTTP {page.status_code}.")
+        try:
+            resp = client.get(setup_url(ssid, password), headers=headers)
+        except httpx.HTTPError:
+            # Deliberately drop the exception text: it can include the URL with the password.
+            raise Unreachable(
+                "The button stopped answering when the Wi-Fi settings were sent. " + UNREACHABLE
+            ) from None
     finally:
         if own:
             client.close()
     if resp.status_code >= 400:
         raise Unreachable(f"The button answered HTTP {resp.status_code}.")
-    return parse_info(resp.text)
+    return _merge(parse_info(page.text), parse_info(resp.text))

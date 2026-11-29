@@ -53,12 +53,42 @@ def test_setup_prints_device_info(caplog) -> None:  # type: ignore[no-untyped-de
         )
     assert (info.serial, info.mac, info.firmware, info.battery) == (
         "G030QC0123456789",
-        "AC:63:BE:12:34:56",
+        "ac:63:be:12:34:56",
         "60019520_US",
         "77",
     )
     assert seen[0].headers["user-agent"].endswith("Agent/ghostshopper")
     assert "s3cret" not in caplog.text
+
+
+def test_setup_reads_info_page_before_sending_settings() -> None:
+    """Real Device Info page (identifiers replaced); the settings reply has no details."""
+    real = (Path(__file__).parent / "fixtures" / "dash_device_info.html").read_text()
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, text="ok" if req.url.query else real)
+
+    info = configure("Home", "pw", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert [bool(r.url.query) for r in seen] == [False, True]
+    assert info.lines() == [
+        "Serial Number: G030QC0123456789",
+        "MAC Address: ac:63:be:12:34:56",
+        "Firmware Version: 40018220_US",
+        "Battery Level: 43",
+    ]
+
+
+def test_setup_settings_request_failure_hides_password() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.query:
+            raise httpx.ReadError(f"reset: {req.url}")
+        return httpx.Response(200, text=PAGE)
+
+    with pytest.raises(Unreachable) as e:
+        configure("Home", "TOPSECRET", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert "TOPSECRET" not in str(e.value) and "stopped answering" in str(e.value)
 
 
 def test_setup_unreachable_hides_password() -> None:

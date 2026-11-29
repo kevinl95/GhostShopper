@@ -66,7 +66,7 @@ def test_property_19_user_agent_everywhere(tmp_path: Path) -> None:
     # CLI
     configure("ssid", "pw", client=httpx.Client(transport=transport))
 
-    assert len(seen) == 4
+    assert len(seen) == 5  # the CLI reads the info page, then sends the settings
     for req in seen:
         assert AGENT_TOKEN in req.headers["user-agent"], req.url
         if req.url.host == "ntfy.example":
@@ -171,7 +171,7 @@ def test_property_23_secret_non_disclosure(
     # The allowed places: ntfy headers and the approval action body, and the setup URL.
     assert all(r.headers["authorization"] == f"Bearer {ntfy}" for r in env.ntfy.requests)
     assert token in env.reply_body("bought")
-    assert wifi in str(seen_setup[0].url)
+    assert wifi in str(seen_setup[-1].url)  # [0] is the info page
 
 
 @pytest.mark.allow_secret_env
