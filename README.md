@@ -61,6 +61,8 @@ You need:
 
 2. Hold the button for about 6 seconds until the LED pulses blue, then let go. A short press does not start setup: it blinks white, then red, because the button has no Wi-Fi saved yet. While the LED pulses blue, the button runs an open access point named **Amazon ConfigureMe**.
 3. Join that network. Laptops cache Wi-Fi scans, so if it does not show up, rescan (on Linux: `nmcli dev wifi rescan`, then `nmcli dev wifi list | grep -i amazon`).
+
+   ![GNOME Wi-Fi settings showing Amazon ConfigureMe as Connected](docs/images/wifi-configureme.png)
 4. Run this soon after joining, because setup mode times out after a few minutes (hold the button for 6 seconds again if it does):
 
    ```
@@ -108,7 +110,11 @@ GhostShopper uses [ntfy](https://ntfy.sh) for two topics:
 - a **notification topic** the Pi publishes to and your phone subscribes to;
 - a **reply topic** your phone's **Bought it** and **Skip** buttons POST to, and the Pi reads over an outbound JSON stream.
 
-Both topics must require an access token. With a self-hosted ntfy server (recommended), set `auth-default-access: deny-all` in `server.yml`, then:
+The agent service always sends an ntfy access token (`NTFY_ACCESS_TOKEN`), so you need an ntfy user or account either way. Whether the topics themselves are private depends on where they live.
+
+**What a reader of the notification topic gets.** Each pick notification carries the product and price, that pick's single-use reply token, and your ntfy access token. The access token is in there because ntfy action buttons send their own headers. With those, a reader could tap **Bought it** or **Skip** for you, and could make ntfy requests with your token. Nobody can buy anything this way: GhostShopper never purchases, and a false **Bought it** only changes the spend cap total and starts the cooldown.
+
+**Option A: private topics (self-hosted ntfy, or ntfy Pro).** Only your token can read or write the topics. On a self-hosted server, set `auth-default-access: deny-all` in `server.yml`, then:
 
 ```
 ntfy user add ghostshopper
@@ -117,11 +123,21 @@ ntfy access ghostshopper gs-reply-<random> rw
 ntfy token add ghostshopper        # prints tk_... -> NTFY_ACCESS_TOKEN on the Pi
 ```
 
-On ntfy.sh, use an account with reserved topics instead. Use long random topic names either way.
+Give this user access to these two topics only, so a leaked token reaches nothing else. On ntfy Pro, turn on **Reserve topic and configure access** when you subscribe, and deny access to everyone else.
 
-On your phone, add the ntfy server with the `ghostshopper` user's credentials and subscribe to the notification topic.
+On your phone, add your server with the `ghostshopper` user's credentials and subscribe to the notification topic.
 
-The access token travels inside each pick notification, because ntfy action buttons send their own headers. Anyone who can read the notification topic could mark a pick as bought or skipped, so give this user access to these two topics only and do not share the topics.
+**Option B: free ntfy.sh.** Free accounts cannot reserve topics (the **Reserve topic** switch needs ntfy Pro), so anyone who knows a topic name can read it. ntfy.sh also keeps recent messages for 12 hours, so a reader does not have to be subscribed when a pick goes out. The topic name is the only protection:
+
+- Create both topics with **Generate name** in the **Subscribe to topic** dialog. Do not use a name someone could guess, such as `ghostshopper`.
+
+  ![ntfy Subscribe to topic dialog with a generated name (an unused example) and Reserve topic greyed out behind ntfy Pro](docs/images/ntfy-subscribe.png)
+- Treat both names like passwords. Keep them out of screenshots, issues, and anything you publish.
+- Create the token under **Account → Access tokens**. It can reach everything your ntfy.sh account can, so use an account you keep for GhostShopper only.
+
+![ntfy Create access token dialog with the label ghostshopper and Token never expires](docs/images/ntfy-create-token.png)
+
+On your phone, sign in to the same ntfy.sh account and subscribe to the notification topic. If a topic name leaks, generate two new names, update `ntfy` in `config.yaml`, restart the agent (`sudo systemctl restart ghostshopper-agent`), resubscribe on your phone, and delete and recreate the access token.
 
 ## AWS setup
 
@@ -197,7 +213,9 @@ Expected: `allowed`, `allowed`, `implicitDeny`, then `implicitDeny` for `StartBr
 
 The image contains the listener, the agent service and the `undash` CLI in `/opt/ghostshopper/venv`, two systemd units, and no secrets. You can write `config.yaml` and the env file on your laptop first and copy them over once the Pi is up.
 
-**1. Flash the image.** Download `ghostshopper-*.img.xz` from a [GitHub release](../../releases) (or from the artifacts of a manual `image` workflow run) and write it with Raspberry Pi Imager (**Choose OS → Use custom**). When Imager offers OS customization, use it to set a hostname (for example `ghostshopper`), your own user and password, Wi-Fi, and SSH. Then skip to step 3.
+**1. Flash the image.** Download `ghostshopper-*.img.xz` from a [GitHub release](../../releases) (or from the artifacts of a manual `image` workflow run) and write it with Raspberry Pi Imager (**Choose OS → Use custom**). When Imager offers OS customization, use it to set a hostname (for example `ghostshopper`), your own user and password, Wi-Fi, and SSH (on the Services tab). Then skip to step 3.
+
+![Raspberry Pi Imager OS Customisation, General tab: hostname ghostshopper, username and password, and wireless LAN set](docs/images/imager-os-customisation.png)
 
 **2. Without Imager's customization.** You can write the image with `dd` instead (replace `sdX` with your card, and check it first with `lsblk`):
 
@@ -336,11 +354,17 @@ Logs redact the values of `NTFY_ACCESS_TOKEN`, `NOVA_ACT_API_KEY`, `AWS_SECRET_A
 2. **Checks.** The press is ignored, with the reason logged, if the button has a pick in progress or is inside its cooldown. Presses from MACs not in the config are logged for `undash discover`.
 3. **Lookup.** The Buyer opens PriceCrow's results page for the button's `query` and `unit` (about 30–40 seconds end to end) and returns the listings.
 4. **Pick.** Your filter rules choose the best-value listing. If nothing passes, you get a notice saying how many listings were checked and which rule rejected most of them.
-5. **Notification.** For example: *"Dish soap: Dawn Original Dish Soap 38 Fl Oz is $4.94 (13.0¢ per fluid ounce), Prime, price as of Nov 28, 12:17 PM ET. Amazon's price at checkout applies."* with three buttons:
+5. **Notification.** The pick arrives with three buttons:
+
+   ![ntfy notification "Dish soap: best unit price": Dawn Original Dish Soap, 38 Fl Oz, $4.94 (13.0¢ per fluid ounce), Prime, with Open, Bought it and Skip buttons](docs/images/ntfy-example.png)
+
+   The ntfy web app also adds **Copy link** and **Open link** for the notification's own link. Both go to the same PriceCrow page as **Open**.
    - **Open** opens the listing through PriceCrow's link, which takes you to Amazon and credits PriceCrow through the Amazon Associates program at no cost to you. It is a small way to pay for a free service GhostShopper relies on.
    - **Bought it** records the purchase: the price counts toward the daily spend cap and the cooldown starts.
    - **Skip** closes the pick; the next press starts fresh.
-6. No reply within `decision_minutes` (60 by default) closes the pick as expired.
+6. No reply within `decision_minutes` (60 by default) closes the pick as expired, and you get a notice:
+
+   ![ntfy notice "Dish soap: order expired (decision_timeout): no reply in time."](docs/images/ntfy-expired.png)
 
 **Prices can be up to 24 hours old.** PriceCrow may reuse a search for up to a day, and the notification shows the time PriceCrow recorded the price. The price Amazon shows at checkout is the one that applies.
 
@@ -365,7 +389,7 @@ Logs redact the values of `NTFY_ACCESS_TOKEN`, `NOVA_ACT_API_KEY`, `AWS_SECRET_A
 - **The status page has no login.** It shows no tokens or secrets, but it does show your picks. Keep it on your trusted LAN and never port-forward it. `/internal/press` accepts requests from the Pi itself only.
 - **PriceCrow can change its page.** If its markup changes, lookups fail with `invalid_listings` rather than guessing; update `src/ghostshopper/buyer/runtime/pricecrow.py` and the fixture generator.
 - **Model labels can be wrong.** Nova Act's brand, refill and commercial tags come from the listing titles and cards and are occasionally off (for example a squeeze bottle tagged as a refill). Rules on known numbers (price, size, unit price, Prime) are exact; the tag rules fail closed only when a tag is unknown.
-- **The ntfy token is in the notification payload.** See [ntfy setup](#ntfy-setup).
+- **The ntfy token is in the notification payload.** On free ntfy.sh, anyone who knows the notification topic name can read it. See [ntfy setup](#ntfy-setup).
 - **Reply tokens** are 256-bit random values, single use, valid for the decision window, and only their SHA-256 hash is stored.
 
 ## Development

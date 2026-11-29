@@ -12,7 +12,8 @@ decision_minutes: 60
 
 ntfy:
   url: https://ntfy.sh
-  # Use long random topic names. Both topics should also require the access token.
+  # Use long random topic names (ntfy's "Generate name"). On free ntfy.sh anyone who knows
+  # a name can read that topic, so keep them private. See "ntfy setup" in the README.
   notification_topic: gs-notify-CHANGE-ME
   reply_topic: gs-reply-CHANGE-ME
 
