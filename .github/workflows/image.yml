@@ -48,6 +48,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install CustomPiOS Python dependencies
+        # setup-python's python3 comes first on PATH and does not see the apt
+        # python3-yaml / python3-git packages. CustomPiOS's helpers import yaml and git.
+        run: python -m pip install pyyaml GitPython
+
       - name: Build the GhostShopper wheel into the image module
         run: |
           python -m pip install --upgrade build

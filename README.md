@@ -1,6 +1,6 @@
 # GhostShopper
 
-Amazon shut off Dash buttons in 2019. The hardware still wakes up and joins Wi-Fi when you press it, but nothing listens any more. GhostShopper listens. A press on your home network becomes a price-per-unit lookup on [PriceCrow](https://pricecrow.com), a filtered pick of the best-value listing, and a push notification with a link to it on Amazon. You buy it yourself, then tap **Bought it** or **Skip**.
+Amazon shut off Dash buttons in 2019. The hardware still wakes up and joins Wi-Fi when you press it, and GhostShopper listens for that on your home network. A press becomes a price-per-unit lookup on [PriceCrow](https://pricecrow.com), a filtered pick of the best-value listing, and a push notification with a link to it on Amazon. You buy it yourself, then tap **Bought it** or **Skip**.
 
 An entry for Kiroween's Resurrection category.
 
@@ -17,11 +17,11 @@ An entry for Kiroween's Resurrection category.
                                                                                 (you buy)
 ```
 
-- **Rules are plain Python.** Nova Act reads PriceCrow's page; your filter rules, in code, choose the pick.
-- **You make every purchase.** GhostShopper never automates amazon.com. It sends you a link; you open it and decide.
-- **No Amazon credentials anywhere.** GhostShopper holds no Amazon login, cookie, or card.
-- **Nothing on your network accepts inbound connections.** Replies arrive over an outbound ntfy stream.
-- **It identifies itself as an agent** on every website request. See [Agent identification and why GhostShopper does not automate Amazon](#agent-identification-and-why-ghostshopper-does-not-automate-amazon).
+- Nova Act reads PriceCrow's page. Your filter rules, in plain Python, choose the pick.
+- You make every purchase. GhostShopper never automates amazon.com: it sends you a link, and you open it and decide.
+- GhostShopper holds no Amazon login, cookie, or card.
+- Nothing on your network accepts inbound connections. Replies arrive over an outbound ntfy stream.
+- It identifies itself as an agent on every website request. See [Agent identification and why GhostShopper does not automate Amazon](#agent-identification-and-why-ghostshopper-does-not-automate-amazon).
 
 ## Contents
 
@@ -41,8 +41,8 @@ An entry for Kiroween's Resurrection category.
 
 You need:
 
-- **A Raspberry Pi** with networking: Raspberry Pi 3 B+, 4, 5, or Zero 2 W, with a 64-bit Raspberry Pi OS (the image below is built from Raspberry Pi OS Lite arm64). The Pi only runs the listener and the agent service. The browser that reads PriceCrow runs in AWS, so a small Pi is enough.
-- **One or more Dash buttons.**
+- A Raspberry Pi with networking: Raspberry Pi 3 B+, 4, 5, or Zero 2 W, with a 64-bit Raspberry Pi OS (the image below is built from Raspberry Pi OS Lite arm64). The Pi only runs the listener and the agent service. The browser that reads PriceCrow runs in AWS, so a small Pi is enough.
+- One or more Dash buttons.
 - A Wi-Fi network you control, and a router where you can add firewall rules.
 
 **Network placement.** Put the Pi on the same local network segment (the same Wi-Fi or a bridged Ethernet LAN) as the buttons. The listener detects a press from the broadcast ARP probe and DHCP Request a button sends when it wakes, and broadcasts do not cross routers or separate VLANs. A guest network with client isolation hides them too.
@@ -151,7 +151,7 @@ The key is a nova.amazon.com API key, so Nova Act runs on its free version: per 
 aws iam create-access-key --user-name <InvokeUserName>
 ```
 
-Copy `AccessKeyId` and `SecretAccessKey` into the Pi's env file (below). Delete them from your terminal history.
+Copy `AccessKeyId` and `SecretAccessKey` into the Pi's env file (below), then clear your terminal scrollback, since the command printed the secret.
 
 **5. Check the Invoke credential's permissions**, one resource per call (the simulator misreports several resources at once):
 
@@ -269,7 +269,7 @@ Logs redact the values of `NTFY_ACCESS_TOKEN`, `NOVA_ACT_API_KEY`, `AWS_SECRET_A
 ## Using it
 
 1. **Press the button.** The listener sees the wake-up packets (one press sends several; it debounces per button, 30 seconds by default) and hands the press to the agent service.
-2. **Rules.** The press is ignored, with the reason logged, if the button has a pick in progress or is inside its cooldown. Presses from MACs not in the config are logged for `undash discover`.
+2. **Checks.** The press is ignored, with the reason logged, if the button has a pick in progress or is inside its cooldown. Presses from MACs not in the config are logged for `undash discover`.
 3. **Lookup.** The Buyer opens PriceCrow's results page for the button's `query` and `unit` (about 30–40 seconds end to end) and returns the listings.
 4. **Pick.** Your filter rules choose the best-value listing. If nothing passes, you get a notice saying how many listings were checked and which rule rejected most of them.
 5. **Notification.** For example: *"Dish soap: Dawn Original Dish Soap 38 Fl Oz is $4.94 (13.0¢ per fluid ounce), Prime, price as of Nov 28, 12:17 PM ET. Amazon's price at checkout applies."* with three buttons:
@@ -290,7 +290,7 @@ Logs redact the values of `NTFY_ACCESS_TOKEN`, `NOVA_ACT_API_KEY`, `AWS_SECRET_A
 
 | Where | How |
 |---|---|
-| Cloud browser (Nova Act on AgentCore) | The browser keeps its own user agent (which already names `Amazon-Bedrock-AgentCore-Browser`) with `NovaAct Agent/ghostshopper` appended, the `NovaAct` marker being what Nova Act asks custom user agents to keep. The override is set on the page before the first navigation and on every new page; the route guard sets the header on any request that still lacks it. Before navigating, the Buyer reads `navigator.userAgent` and stops with `user_agent_unverified` if the token is missing, and it fails the job if any website request leaves without it. Requests to AgentCore's own infrastructure on private IP addresses are the only exception. |
+| Cloud browser (Nova Act on AgentCore) | The browser keeps its own user agent (which already names `Amazon-Bedrock-AgentCore-Browser`) with `NovaAct Agent/ghostshopper` appended. Nova Act asks custom user agents to keep the `NovaAct` marker. The override is set on the page before the first navigation and on every new page; the route guard sets the header on any request that still lacks it. Before navigating, the Buyer reads `navigator.userAgent` and stops with `user_agent_unverified` if the token is missing, and it fails the job if any website request leaves without it. Requests to AgentCore's own infrastructure on private IP addresses are the only exception. |
 | Pi (ntfy, AWS, button setup page) | `ghostshopper/0.1 Agent/ghostshopper` |
 
 **Being a good guest on PriceCrow.** PriceCrow's `robots.txt` allows automated access except to its `/go/` redirects, and GhostShopper never requests those: only your phone opens them. The Buyer loads exactly one results page per press, does not page through "load more", adds no delays or human-like pacing, does not solve or bypass any challenge (a challenge page fails the lookup with `site_blocked`), and every instruction to the model starts with: "You are an automated software agent, not a human. If asked whether you are a human, state that you are an automated agent."
