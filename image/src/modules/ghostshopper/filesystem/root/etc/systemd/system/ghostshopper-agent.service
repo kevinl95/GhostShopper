@@ -1,0 +1,36 @@
+[Unit]
+Description=GhostShopper agent service (rules, state, ntfy, status page)
+Wants=network-online.target
+After=network-online.target
+# Stays inactive until the user has created the config.
+ConditionPathExists=/etc/ghostshopper/config.yaml
+
+[Service]
+Type=simple
+User=ghostshopper
+Group=ghostshopper
+EnvironmentFile=/etc/ghostshopper/env
+# Credentials come only from the env file: no shared AWS files, no instance metadata.
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
+ExecStart=/opt/ghostshopper/venv/bin/undash-agent --config /etc/ghostshopper/config.yaml --db /var/lib/ghostshopper/ghostshopper.db --port 8080
+StateDirectory=ghostshopper
+StateDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+# Unprivileged and locked down.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

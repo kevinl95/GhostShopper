@@ -1,0 +1,2 @@
+The base Raspberry Pi OS Lite image is downloaded here by CustomPiOS's
+base_image_downloader_wrapper.sh during the build. Nothing is committed in this folder.

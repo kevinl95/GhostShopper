@@ -15,3 +15,11 @@ node_modules/
 *.sqlite3
 *.db
 config.yaml
+# Image build products (created by the image workflow)
+image/src/custompios_path
+image/src/workspace/
+image/src/image/*.zip
+image/src/image/*.xz
+image/src/image-*/
+image/src/modules/ghostshopper/filesystem/opt/ghostshopper/dist/
+image/src/modules/ghostshopper/filesystem/root/etc/ghostshopper/config.example.yaml

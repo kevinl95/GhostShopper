@@ -2,18 +2,28 @@
 
 ## Introduction
 
-GhostShopper revives retired Amazon Dash buttons. A Raspberry Pi detects a button press, an agent service applies deterministic order rules, a Nova Act workflow on AWS AgentCore Runtime reads the product page and performs Buy Now in an AgentCore Browser session, and the user approves each purchase through an ntfy notification. The Pi image contains the listener and the agent service only. No x86 host, local Chrome, or Playwright is used.
+GhostShopper revives retired Amazon Dash buttons. A Raspberry Pi detects a button press. The agent service applies deterministic order rules and asks the Buyer, a Nova Act workflow on AWS AgentCore Runtime, to look the product up on PriceCrow (pricecrow.com), a free site that ranks Amazon listings by price per unit. The Buyer reads the ranked listings. Plain-Python filter rules then pick the cheapest listing that matches the Button's rules. The user gets an ntfy notification with that pick and a PriceCrow link to it on Amazon. The user completes the purchase on Amazon themselves, then taps **Bought it** or **Skip**.
 
-Out of scope: any mock store, S3 static site, or related-item browsing. Buyer tests use Python-level fakes of the workflow client.
+**Revision 2026-11-28.** Amazon refuses the AgentCore Browser with HTTP 503, also with Web Bot Auth request signing, and Amazon's Agent Policy forbids circumventing measures that block agents (see `infra/spikes/results/`). GhostShopper therefore never automates amazon.com. The cloud Buyer only reads PriceCrow. A human performs every Amazon interaction. This revision removes the Amazon browser profile and login, re-verification, Buy Now in the cloud, substitutes, and dry run.
+
+The Pi image contains the listener and the agent service only. No x86 host, local Chrome, or Playwright runs on the Pi.
+
+Out of scope: any mock store or S3 static site, any automated request to amazon.com, multi-retailer comparison, and price history.
 
 ## Glossary
 
 - **GhostShopper**: The complete system described in this document.
 - **Listener**: The Python process on the Raspberry Pi that sniffs ARP and DHCP traffic and detects Dash button presses.
 - **Agent_Service**: The Python 3.10+ FastAPI process on the Raspberry Pi that owns order state, order rules, the SQLite database, the ntfy subscriber, and the Status_Page.
-- **Order_Rules**: The plain-Python module, free of model calls and network I/O, that decides whether a press becomes a purchase attempt.
+- **Order_Rules**: The plain-Python module, free of model calls and network I/O, that decides whether a press becomes an Order and which Listing becomes the Pick.
 - **State_Machine**: The plain-Python module that defines legal Order_State transitions.
-- **Buyer**: The Nova Act workflow deployed to AgentCore_Runtime that reads product data and performs Buy Now in an AgentCore_Browser session.
+- **PriceCrow**: The website pricecrow.com, which ranks Amazon listings for a search by price per unit and links to each listing through a `/go/` redirect.
+- **Buyer**: The Nova Act workflow deployed to AgentCore_Runtime that opens a PriceCrow results page in an AgentCore_Browser session and returns its Listings. The Buyer makes no purchase and sends no request to amazon.com.
+- **Listing**: One PriceCrow result: ASIN, title, price, package quantity, unit, unit price, Prime flag, price timestamp, the `/go/` link path, and the Attributes.
+- **Attributes**: Descriptive fields of a Listing that Nova Act reads from the page: brand, refill flag, commercial or bulk flag, pack count, and scent.
+- **Filter_Rules**: The per-Button rules in the Config_File that a Listing must pass to be eligible.
+- **Pick**: The eligible Listing with the lowest unit price, chosen by the Order_Rules.
+- **Go_Link**: The absolute URL `https://pricecrow.com/go/<ASIN>…` taken from the Pick's result card. It redirects the user to the Amazon listing and credits PriceCrow through the Amazon Associates program.
 - **Workflow_Client**: The Python interface the Agent_Service uses to invoke the Buyer. Tests replace the Workflow_Client with fakes.
 - **Notifier**: The component that publishes notifications to the ntfy server.
 - **CLI**: The `undash` command-line tool.
@@ -23,28 +33,24 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 - **Unconfigured_MAC**: A MAC address that appears in a press event and has no entry in the Config_File.
 - **Press_Event**: A record of one detected button press, containing the MAC address and a UTC timestamp.
 - **Debounce_Window**: The per-button interval after an accepted press during which the Listener drops further presses of the same Button. The default is 30 seconds.
-- **Order**: A purchase attempt created from an accepted Press_Event.
-- **Order_State**: One of pressed, quoted, awaiting_approval, approved, ordering, placed, denied, expired, failed.
-- **In_Flight_Order**: An Order in state pressed, quoted, awaiting_approval, approved, or ordering.
-- **Cooldown**: The period of cooldown_days after the most recent real Order in state placed for a Button, during which new presses of that Button are ignored.
-- **Dry_Run**: A mode in which the Buyer stops before the final Place Order click and no purchase occurs.
+- **Order**: A reorder attempt created from an accepted Press_Event.
+- **Order_State**: One of pressed, quoted, awaiting_approval, placed, denied, expired, failed.
+- **In_Flight_Order**: An Order in state pressed, quoted, or awaiting_approval.
+- **Decision_Window**: The time the user has to answer a Pick notification. The default is 60 minutes, set by `decision_minutes` in the Config_File.
+- **Cooldown**: The period of cooldown_days after the most recent Order in state placed for a Button, during which new presses of that Button are ignored.
 - **Daily_Spend_Cap**: The configured maximum total price of Orders in state placed within one calendar day in the Agent_Service time zone.
-- **Quote**: The structured product data returned by the Buyer: title, price, availability, and delivery estimate.
-- **Substitute**: One alternative product proposed by the Buyer when allow_substitutes is true for the Button.
-- **Approval_Token**: A single-use random value bound to one Order, valid for 10 minutes.
-- **Reply_Topic**: The ntfy topic to which action buttons post approval decisions.
+- **Reply_Token**: A single-use random value bound to one Order, valid for the Decision_Window.
+- **Reply_Topic**: The ntfy topic to which action buttons post the user's decision.
 - **Notification_Topic**: The ntfy topic to which the Notifier publishes notifications.
 - **ntfy_Access_Token**: The ntfy access token read from an environment variable and used on both topics.
 - **AgentCore_Runtime**: Amazon Bedrock AgentCore Runtime, the hosting service for the Buyer.
 - **AgentCore_Browser**: The managed cloud browser of Amazon Bedrock AgentCore.
-- **Browser_Profile**: An AgentCore_Browser profile resource that stores the Amazon login cookies and local storage.
-- **Live_View**: The AgentCore_Browser streamed view that lets the user interact with a running browser session.
-- **Reverification_Prompt**: An Amazon page that asks the user to verify identity again, including a password, one-time code, or CAPTCHA.
+- **Site_Block**: A PriceCrow response that is not a results page: an HTTP error, a CAPTCHA or bot challenge, or a page with no result cards and no "no results" message.
 - **Invoke_Credential**: The IAM credential the Agent_Service uses to call the Buyer endpoint.
 - **IaC_Stack**: The infrastructure-as-code definition that provisions AWS resources.
 - **Image_Workflow**: The GitHub Actions workflow that builds the Raspberry Pi image with CustomPiOS.
 - **Agent_User_Agent**: A user agent string that includes the token `Agent/ghostshopper`.
-- **Agent_Terms**: The Agent Terms section of the Amazon Conditions of Use.
+- **Agent_Policy**: Amazon's Agent Policy for automated agents interacting with Amazon services.
 - **Router**: The home network router on which the user blocks Dash buttons from the internet.
 
 ## Requirements
@@ -75,76 +81,77 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 4. WHERE the Config_File sets a debounce value for a Button, THE Listener SHALL use that value as the Debounce_Window for that Button.
 5. THE Listener SHALL track Debounce_Windows independently for each MAC address.
 
-### Requirement 3: Deterministic Order Rules
+### Requirement 3: Deterministic Press Rules
 
-**User Story:** As a home user, I want the rules that spend my money to be plain code, so that a model cannot decide to buy.
+**User Story:** As a home user, I want the rules that start a reorder to be plain code, so that a model cannot decide on its own.
 
 #### Acceptance Criteria
 
-1. THE Order_Rules SHALL decide every accept, ignore, notify-only, and purchase outcome without calling any model.
+1. THE Order_Rules SHALL decide every accept, ignore, pick, and no-pick outcome without calling any model.
 2. WHEN the Agent_Service receives a Press_Event for a Button that has an In_Flight_Order, THE Agent_Service SHALL ignore the press and create no Order.
 3. WHILE a Button is in Cooldown, THE Agent_Service SHALL ignore presses of that Button and create no Order.
 4. WHEN the Agent_Service receives a Press_Event for a Button that is neither in flight nor in Cooldown, THE Agent_Service SHALL create an Order in state pressed.
 5. WHEN the Agent_Service receives a Press_Event for an Unconfigured_MAC, THE Agent_Service SHALL record the Press_Event for the Status_Page and discovery, and SHALL create no Order.
-6. THE Agent_Service SHALL exclude Orders created in Dry_Run from Cooldown calculations.
-7. WHEN the Agent_Service ignores a press, THE Agent_Service SHALL record the reason (in_flight, cooldown, or unconfigured) in the press log.
+6. WHEN the Agent_Service ignores a press, THE Agent_Service SHALL record the reason (in_flight, cooldown, or unconfigured) in the press log.
 
-### Requirement 4: Product Quote
+### Requirement 4: PriceCrow Search
 
-**User Story:** As a home user, I want to see the real price and availability before I approve, so that I do not buy something unexpected.
-
-#### Acceptance Criteria
-
-1. WHEN an Order enters state pressed, THE Agent_Service SHALL request a Quote for the configured ASIN from the Buyer through the Workflow_Client.
-2. WHEN the Buyer returns a Quote, THE Agent_Service SHALL move the Order to state quoted.
-3. THE Buyer SHALL return the Quote as a Pydantic-validated object with the fields title, price, availability, and delivery estimate, obtained through Nova Act `act_get`.
-4. IF the Quote does not validate against the Pydantic schema, THEN THE Agent_Service SHALL move the Order to state failed with reason invalid_quote and send a notification.
-5. IF the Quote shows the product as out of stock and allow_substitutes is false, THEN THE Agent_Service SHALL move the Order to state failed with reason out_of_stock, send a notification, and request no purchase.
-6. IF the Quote price exceeds the max_price of the Button and allow_substitutes is false, THEN THE Agent_Service SHALL move the Order to state failed with reason over_max_price, send a notification, and request no purchase.
-7. THE Agent_Service SHALL apply the out_of_stock and over_max_price decisions in the Order_Rules, using the Quote values and no model judgment.
-
-### Requirement 5: Substitute Proposal
-
-**User Story:** As a home user, I want to allow one substitute when my product is unavailable, so that I still get what I need while keeping control.
+**User Story:** As a home user, I want the agent to look up current unit prices for my product, so that I can buy the best-value listing.
 
 #### Acceptance Criteria
 
-1. WHERE allow_substitutes is true for a Button and the Quote shows the product as out of stock or above max_price, THE Buyer SHALL propose at most one Substitute.
-2. WHEN the Buyer proposes a Substitute, THE Agent_Service SHALL require approval of the Substitute regardless of any other setting.
-3. IF the Substitute price exceeds the max_price of the Button, THEN THE Agent_Service SHALL move the Order to state failed with reason over_max_price, send a notification, and request no purchase.
-4. WHERE allow_substitutes is true and the Buyer proposes no Substitute, THE Agent_Service SHALL move the Order to state failed with reason no_substitute and send a notification.
-5. WHEN the Agent_Service sends an approval request for a Substitute, THE Notifier SHALL state the Substitute title, price, and delivery date and mark the message as a substitute.
-6. WHEN an approved Order refers to a Substitute, THE Buyer SHALL purchase the Substitute ASIN and not the configured ASIN.
+1. WHEN an Order enters state pressed, THE Agent_Service SHALL request a search from the Buyer through the Workflow_Client with the Button's query, unit, prime_only, and max_price settings.
+2. THE Buyer SHALL open only PriceCrow results pages for the requested query and unit, with PriceCrow's own Prime and price filters applied when configured.
+3. THE Buyer SHALL return every result card on the page as a Listing validated by a Pydantic schema.
+4. THE Buyer SHALL read the ASIN, price, quantity, unit price, Prime flag, price timestamp, and Go_Link path from the result card markup, and SHALL read the Attributes with Nova Act `act_get` using a Pydantic schema.
+5. THE Buyer SHALL accept a Go_Link path only if it matches `/go/<ASIN>` with an optional numeric `s` parameter, and SHALL NOT open any Go_Link.
+6. THE Buyer SHALL send no request to amazon.com or any other Amazon retail domain.
+7. IF PriceCrow returns a Site_Block, THEN THE Buyer SHALL stop without retrying and report `site_blocked`, and THE Agent_Service SHALL move the Order to state failed with reason site_blocked and send a notification.
+8. IF the Buyer returns data that does not validate, THEN THE Agent_Service SHALL move the Order to state failed with reason invalid_listings and send a notification.
+9. WHEN the Buyer returns valid Listings, THE Agent_Service SHALL store them with the Order and move the Order to state quoted.
 
-### Requirement 6: Approval Through ntfy
+### Requirement 5: Filter Rules and Pick
 
-**User Story:** As a home user, I want to approve or deny every purchase from my phone, so that nothing is bought without my consent.
+**User Story:** As a home user, I want smart filtering, so that the pick is the cheapest listing that is actually what I want.
 
 #### Acceptance Criteria
 
-1. WHEN an Order is in state quoted and passes the Order_Rules, THE Agent_Service SHALL create an Approval_Token, move the Order to state awaiting_approval, and publish a notification to the Notification_Topic.
-2. THE Notifier SHALL word the approval notification as "<product> is $X, arriving <date>. Approve?" with the product title, price, and delivery date filled in.
-3. THE Notifier SHALL attach an Approve action button and a Deny action button to the approval notification.
-4. THE Notifier SHALL configure each action button to POST a JSON body containing order_id, token, and decision (approve or deny) to the Reply_Topic on the ntfy server.
-5. THE Notifier SHALL pass the ntfy_Access_Token as a header on each action button.
-6. WHEN the Agent_Service receives a valid approve reply within 10 minutes of the notification, THE Agent_Service SHALL move the Order to state approved.
-7. WHEN the Agent_Service receives a valid deny reply, THE Agent_Service SHALL move the Order to state denied.
-8. IF 10 minutes pass after the notification without a valid reply, THEN THE Agent_Service SHALL move the Order to state expired and treat the outcome as a deny.
+1. THE Config_File SHALL define, per Button, the Filter_Rules: require_brand, require_words, exclude_words, allow_refill, allow_commercial, min_quantity, max_quantity, max_unit_price, prime_only, and max_price. Each rule is optional.
+2. THE Order_Rules SHALL treat a Listing as eligible only if it passes every configured Filter_Rule.
+3. THE Order_Rules SHALL compare words and brand case-insensitively, match require_words and exclude_words against the title, and match require_brand against the brand Attribute or, when the brand is unknown, against the title.
+4. THE Order_Rules SHALL choose as the Pick the eligible Listing with the lowest unit price, breaking ties by lower price and then by PriceCrow rank.
+5. IF no Listing is eligible, THEN THE Agent_Service SHALL move the Order to state failed with reason no_match and send a notification that states how many Listings were checked and the most common rejection reason.
+6. THE Order_Rules SHALL record, for each Listing, whether it was eligible and the first rule it failed, and THE Status_Page SHALL show this for the latest Order of each Button.
+
+### Requirement 6: Pick Notification and Decision
+
+**User Story:** As a home user, I want the pick on my phone with a link, so that I can buy it myself and tell GhostShopper what I did.
+
+#### Acceptance Criteria
+
+1. WHEN the Order_Rules choose a Pick and the Daily_Spend_Cap check passes, THE Agent_Service SHALL create a Reply_Token, move the Order to state awaiting_approval, and publish a notification to the Notification_Topic.
+2. THE Notifier SHALL word the notification as "<button>: <title> is $<price> (<unit price> per <unit>), price as of <time>." and SHALL add "Prime" when the Pick is Prime.
+3. THE Notifier SHALL attach three action buttons: **Open** (a view action with the Go_Link), **Bought it**, and **Skip**.
+4. THE Notifier SHALL configure Bought it and Skip to POST a JSON body containing order_id, token, and decision (bought or skip) to the Reply_Topic on the ntfy server, with the ntfy_Access_Token as a header.
+5. THE notification SHALL state that the Amazon price at checkout applies and may differ from the PriceCrow price.
+6. WHEN the Agent_Service receives a valid bought reply within the Decision_Window, THE Agent_Service SHALL move the Order to state placed and record the Pick price as spent.
+7. WHEN the Agent_Service receives a valid skip reply, THE Agent_Service SHALL move the Order to state denied.
+8. IF the Decision_Window passes without a valid reply, THEN THE Agent_Service SHALL move the Order to state expired.
 9. WHEN an Order reaches state denied, expired, or failed, THE Notifier SHALL publish a notification stating the final state and reason.
 
-### Requirement 7: Approval Token Security
+### Requirement 7: Reply Token Security
 
-**User Story:** As a home user, I want approval replies to be authentic and single-use, so that nobody else can approve a purchase.
+**User Story:** As a home user, I want replies to be authentic and single-use, so that nobody else can mark an order.
 
 #### Acceptance Criteria
 
-1. WHEN the Agent_Service creates an Order approval, THE Agent_Service SHALL generate an Approval_Token from a cryptographically secure random source.
-2. THE Agent_Service SHALL accept each Approval_Token for exactly one reply.
-3. THE Agent_Service SHALL treat an Approval_Token as expired 10 minutes after creation.
-4. IF a reply contains an unknown, used, or expired Approval_Token, THEN THE Agent_Service SHALL ignore the reply and write a log entry containing the order_id and the rejection reason.
-5. IF a reply does not match the order_id bound to the Approval_Token, THEN THE Agent_Service SHALL ignore the reply and write a log entry.
-6. IF a reply carries a decision other than approve or deny, THEN THE Agent_Service SHALL ignore the reply and write a log entry.
-7. THE Agent_Service SHALL store only a hash of each Approval_Token in the SQLite database.
+1. WHEN the Agent_Service creates a Pick notification, THE Agent_Service SHALL generate a Reply_Token from a cryptographically secure random source.
+2. THE Agent_Service SHALL accept each Reply_Token for exactly one reply.
+3. THE Agent_Service SHALL treat a Reply_Token as expired when the Decision_Window ends.
+4. IF a reply contains an unknown, used, or expired Reply_Token, THEN THE Agent_Service SHALL ignore the reply and write a log entry containing the order_id and the rejection reason.
+5. IF a reply does not match the order_id bound to the Reply_Token, THEN THE Agent_Service SHALL ignore the reply and write a log entry.
+6. IF a reply carries a decision other than bought or skip, THEN THE Agent_Service SHALL ignore the reply and write a log entry.
+7. THE Agent_Service SHALL store only a hash of each Reply_Token in the SQLite database.
 
 ### Requirement 8: Outbound ntfy Subscription
 
@@ -161,22 +168,16 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 7. THE Config_File SHALL define the ntfy server URL, the Notification_Topic, and the Reply_Topic.
 8. IF the ntfy_Access_Token environment variable is unset at startup, THEN THE Agent_Service SHALL exit with a message that names the variable.
 
-### Requirement 9: Purchase and Spend Cap
+### Requirement 9: Daily Spend Cap
 
-**User Story:** As a home user, I want purchases to use Buy Now and respect my spending limit, so that orders are simple and bounded.
+**User Story:** As a home user, I want a daily limit, so that a busy day of presses cannot run up a large bill.
 
 #### Acceptance Criteria
 
-1. WHEN an Order enters state approved, THE Agent_Service SHALL evaluate the Daily_Spend_Cap before requesting the purchase.
-2. THE Agent_Service SHALL compute spend for the Daily_Spend_Cap as the sum of prices of Orders in state placed within the current day, excluding Dry_Run Orders.
-3. THE Agent_Service SHALL exclude Orders in states approved and ordering from the Daily_Spend_Cap sum.
-4. IF the sum of placed spend plus the Order price exceeds the Daily_Spend_Cap, THEN THE Agent_Service SHALL move the Order to state failed with reason spend_cap and send a notification.
-5. WHEN the Daily_Spend_Cap check passes, THE Agent_Service SHALL move the Order to state ordering and request the purchase from the Buyer.
-6. WHEN the Buyer completes a purchase, THE Buyer SHALL use the Amazon Buy Now button and return the order number.
-7. WHEN the Buyer returns an order number, THE Agent_Service SHALL store the order number, move the Order to state placed, and send a confirmation notification.
-8. IF the Buyer reports a purchase error, THEN THE Agent_Service SHALL move the Order to state failed with the error reason and send a notification.
-9. THE Agent_Service SHALL evaluate the Daily_Spend_Cap before every purchase, including purchases of Substitutes.
-10. THE Agent_Service SHALL run the spend-cap check and the transition to ordering as one atomic SQLite transaction.
+1. THE Agent_Service SHALL compute spend for the Daily_Spend_Cap as the sum of the Pick prices of Orders in state placed within the current day.
+2. WHEN the Order_Rules choose a Pick, THE Agent_Service SHALL check whether the spend today plus the Pick price exceeds the Daily_Spend_Cap before sending the notification.
+3. IF the check fails, THEN THE Agent_Service SHALL move the Order to state failed with reason spend_cap and send a notification that names the Pick and its price.
+4. THE Agent_Service SHALL run the spend-cap check and the transition to awaiting_approval as one atomic SQLite transaction.
 
 ### Requirement 10: Order State Machine
 
@@ -184,79 +185,66 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 
 #### Acceptance Criteria
 
-1. THE State_Machine SHALL allow only these transitions: pressed to quoted, pressed to failed, quoted to awaiting_approval, quoted to failed, awaiting_approval to approved, awaiting_approval to denied, awaiting_approval to expired, approved to ordering, approved to failed, ordering to placed, and ordering to failed.
+1. THE State_Machine SHALL allow only these transitions: pressed to quoted, pressed to failed, quoted to awaiting_approval, quoted to failed, awaiting_approval to placed, awaiting_approval to denied, and awaiting_approval to expired.
 2. IF a transition outside the allowed set is requested, THEN THE State_Machine SHALL reject the transition, leave the Order state unchanged, and log the rejected transition.
 3. THE State_Machine SHALL treat placed, denied, expired, and failed as terminal states.
 4. WHEN the State_Machine accepts a transition, THE Agent_Service SHALL persist the new state with a UTC timestamp in the SQLite database.
-5. WHEN the Agent_Service starts, THE Agent_Service SHALL move each Order found in state ordering to state failed with reason interrupted and send a notification asking the user to check the Amazon account.
-6. WHEN the Agent_Service starts, THE Agent_Service SHALL keep each Order in state awaiting_approval and keep its Approval_Token valid until the original 10-minute expiry.
+5. WHEN the Agent_Service starts, THE Agent_Service SHALL move each Order found in state pressed or quoted to state failed with reason interrupted and send a notification.
+6. WHEN the Agent_Service starts, THE Agent_Service SHALL keep each Order in state awaiting_approval and keep its Reply_Token valid until the end of its original Decision_Window.
 
-### Requirement 11: Dry Run
+### Requirement 11: Human Purchase Only
 
-**User Story:** As a home user, I want to try the whole flow without spending money, so that I can trust it before going live.
+**User Story:** As a user who respects Amazon's rules, I want every Amazon interaction to be mine, so that GhostShopper never acts as an agent on Amazon.
 
 #### Acceptance Criteria
 
-1. THE Config_File SHALL default dry_run to true.
-2. WHILE dry_run is true, THE Buyer SHALL stop before the final Place Order click.
-3. WHEN a Dry_Run Order reaches the end of the Buyer flow, THE Agent_Service SHALL move the Order to state placed, mark the Order as dry_run, and record no order number.
-4. THE Status_Page SHALL label every Dry_Run Order as dry run.
-5. WHERE the Config_File sets dry_run to false, THE Agent_Service SHALL request real purchases.
-6. THE Agent_Service SHALL send the dry_run value to the Buyer with each purchase request, and the Buyer SHALL use the value from the request.
+1. THE Buyer, the Agent_Service, and the CLI SHALL send no request to amazon.com or any other Amazon retail domain.
+2. THE Buyer SHALL place no order and SHALL hold no Amazon login, cookie, or credential.
+3. THE IaC_Stack SHALL create no AgentCore_Browser profile.
+4. THE Notifier SHALL send the Go_Link for the user to open, and THE user SHALL complete any purchase on Amazon.
 
-### Requirement 12: Cloud Buyer and Browser Profile
+### Requirement 12: Cloud Buyer
 
-**User Story:** As a home user, I want the buyer to run in the cloud with my saved Amazon login, so that no local browser or credential handling is needed.
+**User Story:** As a home user, I want the page reading to run in the cloud, so that the Pi stays small.
 
 #### Acceptance Criteria
 
 1. THE Buyer SHALL run as a Nova Act workflow deployed to AgentCore_Runtime.
-2. THE Buyer SHALL drive an AgentCore_Browser session and SHALL use no local Chrome, Playwright installation, or user_data_dir.
-3. WHEN the Buyer starts a browser session, THE Buyer SHALL start the session from the configured Browser_Profile.
-4. THE Agent_Service SHALL call the Buyer only through the Workflow_Client interface.
-5. THE Agent_Service SHALL authenticate to the Buyer endpoint with the Invoke_Credential.
-6. IF the Buyer endpoint is unreachable or returns an error, THEN THE Agent_Service SHALL move the Order to state failed with reason buyer_unavailable and send a notification.
-7. THE Buyer SHALL read the Nova Act API key from an environment variable and SHALL not write the key to logs.
-8. WHEN the Buyer ends a session, THE Buyer SHALL close the AgentCore_Browser session.
+2. THE Buyer SHALL drive an AgentCore_Browser session and SHALL use no local Chrome, Playwright installation, or user_data_dir on the Pi.
+3. THE Agent_Service SHALL call the Buyer only through the Workflow_Client interface.
+4. THE Agent_Service SHALL authenticate to the Buyer endpoint with the Invoke_Credential.
+5. IF the Buyer endpoint is unreachable or returns an error, THEN THE Agent_Service SHALL move the Order to state failed with reason buyer_unavailable and send a notification.
+6. THE Buyer SHALL read the Nova Act API key from an environment variable and SHALL not write the key to logs.
+7. WHEN the Buyer ends a session, THE Buyer SHALL close the AgentCore_Browser session.
 
-### Requirement 13: Credential Isolation
+### Requirement 13: Polite Automation of PriceCrow
 
-**User Story:** As a home user, I want the buyer never to touch my password or card number, so that my credentials stay safe.
-
-#### Acceptance Criteria
-
-1. THE Buyer SHALL receive no Amazon password, card number, or one-time code in any input, prompt, log, or return value.
-2. THE Agent_Service SHALL store no Amazon password, card number, or one-time code in the SQLite database, Config_File, or logs.
-3. WHEN the Amazon page shows a password, card number, or one-time code entry field, THE Buyer SHALL stop entering data on that page and handle the page as a Reverification_Prompt.
-4. THE Buyer SHALL authenticate to Amazon only through cookies and local storage restored from the Browser_Profile.
-5. THE README SHALL instruct the user to log in once through Live View and save the session to the Browser_Profile.
-
-### Requirement 14: Amazon Re-Verification
-
-**User Story:** As a home user, I want to complete Amazon re-verification myself, so that the buyer never handles verification secrets.
+**User Story:** As a user of a free service, I want GhostShopper to be a good guest on PriceCrow, so that the service is not burdened or deceived.
 
 #### Acceptance Criteria
 
-1. WHEN the Buyer detects a Reverification_Prompt, THE Buyer SHALL pause the purchase flow and report a verification_required status to the Agent_Service.
-2. WHEN the Agent_Service receives verification_required, THE Notifier SHALL publish a notification that asks the user to complete verification in Live View.
-3. WHILE the Buyer waits for verification, THE Buyer SHALL keep the AgentCore_Browser session open for up to 10 minutes.
-4. WHEN the Reverification_Prompt clears within 10 minutes, THE Buyer SHALL resume the purchase flow.
-5. IF the Reverification_Prompt does not clear within 10 minutes, THEN THE Agent_Service SHALL move the Order to state failed with reason verification_timeout and send a notification.
-6. THE Buyer SHALL NOT solve, bypass, or circumvent any CAPTCHA or other human-verification measure.
+1. THE Buyer SHALL load at most one PriceCrow results page per Order and SHALL perform no pagination or "load more" beyond the first results page.
+2. THE Buyer SHALL respect PriceCrow's robots.txt and SHALL NOT request any `/go/` path.
+3. THE Buyer SHALL perform page interaction at the pace Nova Act produces and SHALL add no delay or input pattern intended to imitate human behavior.
+4. THE Buyer SHALL NOT solve, bypass, or circumvent any CAPTCHA, bot challenge, or other access-control measure, and SHALL report a Site_Block instead.
+5. WHEN a page asks whether the actor is a human, THE Buyer SHALL answer that the actor is an automated agent.
+6. THE Go_Link sent to the user SHALL be the link from PriceCrow's result card, so that PriceCrow is credited when the user buys.
+
+### Requirement 14: (removed)
+
+Amazon re-verification no longer applies, because the Buyer holds no Amazon login (Requirement 11).
 
 ### Requirement 15: Agent Identification
 
-**User Story:** As a user who respects Amazon's rules, I want the system to identify itself as an agent, so that GhostShopper follows the Agent_Terms.
+**User Story:** As a user who respects website rules, I want the system to identify itself as an agent, so that sites can tell it apart from a person.
 
 #### Acceptance Criteria
 
 1. THE Agent_Service SHALL send the Agent_User_Agent in every outbound HTTP request, including ntfy requests and Workflow_Client requests.
-2. THE Buyer SHALL apply the Agent_User_Agent to every AgentCore_Browser session before the first navigation.
+2. THE Buyer SHALL keep the AgentCore_Browser's own user agent and append `NovaAct Agent/ghostshopper` on every page target before the first navigation.
 3. WHEN the Buyer starts a browser session, THE Buyer SHALL read navigator.userAgent from the page and confirm that the value contains `Agent/ghostshopper`.
-4. IF the observed user agent lacks `Agent/ghostshopper`, THEN THE Buyer SHALL stop the session before navigating to Amazon and report an error that the Agent_Service records as reason user_agent_unverified.
-5. THE Buyer SHALL perform page interaction at the pace Nova Act produces and SHALL add no delay or input pattern intended to imitate human behavior.
-6. WHEN a person or Amazon page asks whether the actor is a human, THE Buyer SHALL answer that the actor is an automated agent.
-7. THE README SHALL describe how GhostShopper meets each rule of the Agent_Terms.
+4. IF the observed user agent lacks `Agent/ghostshopper`, THEN THE Buyer SHALL stop the session before navigating and report an error that the Agent_Service records as reason user_agent_unverified.
+5. THE README SHALL describe how GhostShopper identifies itself and why it does not automate amazon.com.
 
 ### Requirement 16: Status Page
 
@@ -265,11 +253,11 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 #### Acceptance Criteria
 
 1. THE Status_Page SHALL show a list of recent Press_Events with MAC address, timestamp, and outcome.
-2. THE Status_Page SHALL show a list of Orders with Button name, product name, Order_State, price, order number, and timestamps.
+2. THE Status_Page SHALL show a list of Orders with Button name, Pick title, Order_State, price, unit price, Go_Link, and timestamps.
 3. WHEN a Press_Event arrives or an Order changes state, THE Status_Page SHALL update within 2 seconds without a manual reload.
 4. THE Status_Page SHALL show the current spend total toward the Daily_Spend_Cap.
-5. THE Status_Page SHALL show a dry-run indicator when dry_run is true.
-6. THE Status_Page SHALL show no Approval_Token and no secret value.
+5. THE Status_Page SHALL show, for the latest Order of each Button, each checked Listing with its unit price and its eligibility or first failed rule.
+6. THE Status_Page SHALL show no Reply_Token and no secret value.
 
 ### Requirement 17: YAML Configuration
 
@@ -277,10 +265,10 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 
 #### Acceptance Criteria
 
-1. THE Config_File SHALL define, for each Button keyed by MAC address, the fields product name, ASIN, quantity, max_price, cooldown_days, and allow_substitutes.
-2. THE Config_File SHALL define the global fields daily spend cap, dry_run (default true), and ntfy settings.
-3. THE Config_File SHALL contain no secret value, and THE Agent_Service SHALL read the Nova Act API key, the ntfy_Access_Token, and AWS credentials from environment variables.
-4. WHEN the Agent_Service loads the Config_File, THE Agent_Service SHALL validate every field and its type.
+1. THE Config_File SHALL define, for each Button keyed by MAC address, the fields name, query, unit, quantity_note (optional), cooldown_days, and the Filter_Rules.
+2. THE Config_File SHALL define the global fields daily spend cap, decision_minutes (default 60), and ntfy settings.
+3. THE Config_File SHALL contain no secret value, and THE Agent_Service SHALL read the ntfy_Access_Token and AWS credentials from environment variables.
+4. WHEN the Agent_Service loads the Config_File, THE Agent_Service SHALL validate every field and its type, including that unit is one PriceCrow supports.
 5. IF the Config_File fails validation, THEN THE Agent_Service SHALL exit with a message that names each invalid field.
 6. IF two Button entries have the same MAC address after case normalization, THEN THE Agent_Service SHALL reject the Config_File.
 7. THE Agent_Service SHALL normalize MAC addresses to lowercase colon-separated form.
@@ -311,18 +299,18 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 
 ### Requirement 20: Test Coverage
 
-**User Story:** As a maintainer, I want pytest coverage of the rules and state machine, so that money-handling logic is verified.
+**User Story:** As a maintainer, I want automated tests for the rules and state machine, so that changes do not break ordering logic.
 
 #### Acceptance Criteria
 
-1. THE GhostShopper test suite SHALL cover each outcome of the Order_Rules: in-flight ignore, Cooldown ignore, out of stock, over max_price, substitute proposal, Daily_Spend_Cap exceeded, and approval.
-2. THE GhostShopper test suite SHALL cover every allowed and every disallowed transition of the State_Machine.
-3. THE GhostShopper test suite SHALL cover the Approval_Token cases: valid, unknown, used, and expired.
-4. THE GhostShopper test suite SHALL cover the 10-minute approval timeout with a controllable clock.
-5. THE GhostShopper test suite SHALL cover the Listener debounce using a pcap fixture.
-6. THE GhostShopper test suite SHALL test the Buyer interaction through Python-level fakes of the Workflow_Client.
-7. THE GhostShopper test suite SHALL run without network access, AWS credentials, or a Nova Act API key.
-8. THE GhostShopper test suite SHALL achieve at least 95 percent line coverage of the Order_Rules and State_Machine modules.
+1. THE test suite SHALL cover every Order_Rules outcome, including in-flight ignore, Cooldown ignore, each Filter_Rule rejection, Pick tie-breaking, no_match, and spend_cap.
+2. THE test suite SHALL cover every allowed and every disallowed State_Machine transition.
+3. THE test suite SHALL cover Reply_Token validation for valid, unknown, used, and expired tokens.
+4. THE test suite SHALL cover the Decision_Window expiry with a controllable clock.
+5. THE test suite SHALL replay recorded pcap files through the Listener to test press detection and debounce.
+6. THE test suite SHALL test the Buyer's PriceCrow parsing against a saved PriceCrow results page fixture, without network access.
+7. THE test suite SHALL run without network access, AWS credentials, or a Nova Act API key.
+8. THE test suite SHALL reach at least 95 percent line coverage of the Order_Rules and State_Machine modules.
 
 ### Requirement 21: Pi Image Build
 
@@ -339,17 +327,16 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 
 ### Requirement 22: AWS Provisioning
 
-**User Story:** As an AWS account owner, I want one command set to provision the cloud pieces with least privilege, so that the Pi can invoke only the buyer.
+**User Story:** As an AWS account owner, I want one command set to provision the cloud pieces with least privilege, so that the Pi can invoke only the Buyer.
 
 #### Acceptance Criteria
 
-1. THE IaC_Stack SHALL define its resources in a single IaC tool chosen in the design (CDK or CloudFormation).
+1. THE IaC_Stack SHALL define its resources in AWS CDK.
 2. THE IaC_Stack SHALL create an IAM identity whose policy allows invoking only the specific AgentCore_Runtime endpoint of the Buyer.
-3. THE IaC_Stack SHALL create the AgentCore_Browser Browser_Profile resource and the other resources the Buyer needs.
-4. THE IaC_Stack SHALL grant the Invoke_Credential no permission to manage Browser_Profile resources, start browser sessions, or invoke other runtimes.
-5. THE IaC_Stack SHALL grant the Buyer execution role only the permissions that the Buyer needs to start sessions with the Browser_Profile and to save the Browser_Profile.
-6. THE README SHALL document the deploy steps for the IaC_Stack and how to create the Invoke_Credential access keys.
-7. THE design document SHALL record each step that the IaC_Stack cannot perform, including the Amazon login through Live View and the Browser_Profile save.
+3. THE IaC_Stack SHALL grant the Invoke_Credential no permission to start browser sessions or invoke other runtimes.
+4. THE IaC_Stack SHALL grant the Buyer execution role only the permissions the Buyer needs: start, stop, and connect to sessions of the managed AgentCore_Browser, read the Nova Act key secret and its code, and write logs.
+5. THE README SHALL document the deploy steps and how to create the Invoke_Credential access keys.
+6. THE design document SHALL record each step that the IaC_Stack cannot perform.
 
 ### Requirement 23: README
 
@@ -361,47 +348,27 @@ Out of scope: any mock store, S3 static site, or related-item browsing. Buyer te
 2. THE README SHALL explain how to block the buttons from the internet at the Router.
 3. THE README SHALL state that some buttons may hardcode DNS server 1.1.1.1, so that a Pi-hole alone may not block them.
 4. THE README SHALL list the environment variables for the Nova Act API key, the ntfy_Access_Token, and AWS credentials.
-5. THE README SHALL describe the Dry_Run default and the steps to set dry_run to false.
-6. THE README SHALL describe how GhostShopper follows the Agent_Terms.
-7. THE README SHALL state the known risk that concurrent approvals could exceed the Daily_Spend_Cap.
+5. THE README SHALL explain the Filter_Rules with an example.
+6. THE README SHALL explain that the user buys on Amazon, why GhostShopper does not automate amazon.com, and that PriceCrow is credited through the Go_Link.
+7. THE README SHALL state that PriceCrow prices may be up to 24 hours old and that the Amazon price at checkout applies.
 
 ## Verified Platform Capabilities, Gaps, and Assumptions
 
-Sources checked while writing this document: [Nova Act with AgentCore](https://docs.aws.amazon.com/nova-act/latest/userguide/bedrock-agentcore.html), [AgentCore browser profiles](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/browser-profiles.html), [AgentCore Live View](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/browser-dcv-integration.html), [AgentCore Browser with Nova Act](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/browser-quickstart-nova-act.html), [Nova Act README](https://github.com/aws/nova-act/blob/main/README.md), and a [secondary summary of the Amazon Agent Terms](https://www.sneeze.it/blog/checkouts-are-for-humans). Content was rephrased for compliance with licensing restrictions.
+### Confirmed (2026-11-27 to 2026-11-28)
 
-### Confirmed
-
-- A Nova Act workflow deploys to AgentCore_Runtime, which provisions an endpoint for invocation.
-- AgentCore_Browser profiles persist cookies and local storage. The flow is: create the profile, start a session, log in, call the save operation, then start new sessions with `profileConfiguration`.
-- A profile save overwrites the previous profile data. Active sessions do not see later profile updates. Cookies expire on the site's own schedule, so the Amazon login will eventually need renewal.
-- Live View is powered by AWS DCV, and the AgentCore console lets the user take over and release control of a running session.
-- Nova Act connects to AgentCore_Browser through `cdp_endpoint_url` and `cdp_headers` obtained from the browser client.
-- The Nova Act SDK has a `user_agent` option for browsers that Nova Act launches itself.
-- Per the secondary summary, the Agent_Terms require every request to identify itself as `Agent/[agent name]`, forbid concealing agent status (for example by imitating human typing speed or circumventing CAPTCHAs), and require truthful answers about being non-human. Requirements 14.6 and 15 encode these rules.
+- Amazon returns HTTP 503 ("Sorry! Something went wrong!") to the AgentCore Browser for www.amazon.com, with the default user agent, with `NovaAct Agent/ghostshopper` appended, and with Web Bot Auth signing enabled. Amazon's [Agent Policy](https://sellercentral.amazon.com/help/hub/reference/external/GS83KH2MA7HM69PH) requires agents not to circumvent measures that block or control agent access.
+- PriceCrow returns HTTP 200 with result cards to the AgentCore Browser with the agent user agent. Its robots.txt allows all paths except `/go/`. Its About page states that results come from current or cached Amazon data, a search may be reused for up to 24 hours, and a refresh analyzes up to 69 listings. PriceCrow participates in the Amazon Associates program.
+- PriceCrow results pages have the form `/cheapest-<query-slug>-per-<unit-slug>`, a search form at `/search` with `keywords` and `unit_type`, and filters `prime_only`, `min_price`, `max_price`, and a strict-match option. Each result card carries `/go/<ASIN>?s=<n>` links.
+- The AgentCore user agent mechanism (CDP override with auto-attach) was verified on the first page, a popup, and a new tab (spike 1). The Buyer package is 127 MB compressed and 421 MB unpacked (spike 3, size half).
 
 ### Gaps
 
-- **User agent over CDP (unverified):** The Nova Act README states that proxy settings apply only when Nova Act launches the browser. The same limit probably applies to `user_agent`. No source confirms that AgentCore_Browser sessions accept a user agent setting. Requirement 15.2 therefore needs a mechanism chosen in the design (for example, a CDP user-agent override after connecting, or a custom browser setting if one exists). Requirements 15.3 and 15.4 act as a fail-closed check.
-- **Profile start through the Nova Act helper (unverified):** The documented `browser_session` helper does not visibly accept a profile identifier. The documented profile flow calls `start_browser_session` with `profileConfiguration`. The design must confirm whether the helper supports profiles or whether the Buyer must call `start_browser_session` directly and then build CDP headers.
-- **Live View access for the user:** The documented Live View URL is SigV4-presigned and needs credentials with browser permissions. The Invoke_Credential has none, by design. The user opens Live View from the AWS console under their own identity, and the verification_required notification can only point to the console, not to a presigned link.
-- **Nova Act authentication:** The AgentCore quickstart says the Nova Act API key works only with US-based amazon.com accounts. GhostShopper is therefore limited to US amazon.com. Nova Act also offers AWS IAM-based authentication, and the design must choose between the API key (required by this spec) and IAM.
-- **Runtime invocation duration (unverified):** The 10-minute re-verification wait, plus page work, may exceed the synchronous invocation limit of AgentCore_Runtime. The design must check the limit and, if needed, use an asynchronous invocation with status polling.
-- **IAM action and resource names (unverified):** The exact IAM action and endpoint ARN format for invoking one AgentCore_Runtime endpoint need confirmation from current IAM reference documentation during design.
-- **Dash press signature:** Dash buttons are identified by ARP probe or DHCP request. No authoritative list of Amazon OUIs is bundled, so the Listener forwards candidates and the Agent_Service decides by Config_File membership.
-- **Amazon Agent Terms text:** The primary Amazon page could not be fetched. The rules above come from a secondary summary and must be re-read from the Amazon Conditions of Use before release.
+- PriceCrow publishes no terms of use and no API. The page structure can change without notice. The Buyer fails with invalid_listings rather than guessing when the markup changes.
+- PriceCrow's strict-match option may be applied in the page script rather than in the URL. The Filter_Rules give the same control deterministically, so the design does not depend on it.
+- Whether the user agent override holds while Nova Act is attached still needs the Nova Act half of spike 3.
 
 ### Assumptions
 
-- Orders that fail Order_Rules checks (out of stock, over max_price, spend cap) end in state failed with a reason code, because the required state list has no dedicated rejected state.
-- A Dry_Run Order ends in state placed with a dry_run flag and without an order number. Dry_Run Orders do not count toward Cooldown or the Daily_Spend_Cap.
-- Cooldown starts at the timestamp of the most recent real Order in state placed.
-- The Daily_Spend_Cap day boundary uses the time zone of the Agent_Service host.
-- The Listener forwards presses from any MAC address that matches the Dash press signature, so that `undash discover` can find new buttons.
-- The max_price check applies to the configured product and to any Substitute.
-- The approval message always goes to the user, including for the configured product, because the order rules require approval before every purchase.
-
-### Risks
-
-- **Concurrent approvals can exceed the Daily_Spend_Cap.** The cap counts only Orders in state placed. Two Orders in state approved or ordering at the same time are each checked against placed spend alone, so their combined price can exceed the cap. This is an accepted decision. Requirement 9.10 serializes the check-and-transition step, but it does not count in-flight Orders.
-- A purchase interrupted by an Agent_Service restart has an unknown outcome. Requirement 10.5 marks the Order failed and asks the user to check the Amazon account.
-- The Browser_Profile holds Amazon session cookies. A user with broad AgentCore permissions in the same AWS account can use them. The IaC_Stack limits the Invoke_Credential, but not other identities in the account.
+- The user's Amazon purchase happens outside GhostShopper. The bought reply is the only purchase signal, and the Pick price stands in for the amount spent.
+- The Decision_Window defaults to 60 minutes because the user completes the purchase before replying.
+- Filter_Rules are optional per Button. A Button with no Filter_Rules picks the lowest unit price on the page.

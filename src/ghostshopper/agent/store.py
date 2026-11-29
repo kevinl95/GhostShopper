@@ -1,9 +1,10 @@
-"""SQLite store. Owns all Order state.
+"""SQLite store. Owns all Order state (revision 2: PriceCrow picks, human purchase).
 
 Every state change goes through `Store.transition` (or a method built on `transition_in_tx`),
 which checks the State_Machine and writes the row and a history entry in one transaction.
-Timestamps are UTC ISO-8601 text in one fixed format, so text comparison orders them.
-Money is integer cents. No column holds a password, card number, one-time code or raw token.
+Timestamps are UTC ISO-8601 text in one fixed format, so text comparison orders them. Money is
+integer cents; unit prices are integer micro-dollars (PriceCrow shows sub-cent unit prices).
+No column holds a password, card number, one-time code or raw token.
 """
 
 from __future__ import annotations
@@ -12,27 +13,21 @@ import logging
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
-from ghostshopper.common import Clock, SystemClock, from_cents
-from ghostshopper.rules import (
-    IN_FLIGHT,
-    Allow,
-    IllegalTransition,
-    State,
-    apply,
-    decide_spend,
-)
+from ghostshopper.common import Clock, SystemClock, from_cents, to_cents
+from ghostshopper.rules import IN_FLIGHT, IllegalTransition, State, Verdict, apply
 
 log = logging.getLogger(__name__)
 
 BUSY_TIMEOUT_MS = 5000
+MICRO = Decimal("0.000001")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS press_log (
@@ -46,23 +41,46 @@ CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY,
     mac TEXT NOT NULL,
     button_name TEXT NOT NULL,
-    asin TEXT NOT NULL,
-    purchase_asin TEXT NOT NULL,
-    is_substitute INTEGER NOT NULL DEFAULT 0,
-    quantity INTEGER NOT NULL,
-    title TEXT NULL,
-    unit_price_cents INTEGER NULL,
-    availability TEXT NULL,
-    delivery_estimate TEXT NULL,
+    query TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    pick_rank INTEGER NULL,
+    pick_asin TEXT NULL,
+    pick_title TEXT NULL,
+    pick_price_cents INTEGER NULL,
+    pick_unit_price_micros INTEGER NULL,
+    pick_unit_label TEXT NULL,
+    pick_prime INTEGER NULL,
+    pick_price_as_of TEXT NULL,
+    pick_go_path TEXT NULL,
+    listings_checked INTEGER NULL,
     state TEXT NOT NULL,
     reason TEXT NULL,
-    dry_run INTEGER NOT NULL,
-    order_number TEXT NULL,
     buyer_status TEXT NULL,
     browser_session_id TEXT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     placed_at TEXT NULL
+);
+CREATE TABLE IF NOT EXISTS listings (
+    order_id TEXT NOT NULL REFERENCES orders(id),
+    rank INTEGER NOT NULL,
+    asin TEXT NOT NULL,
+    title TEXT NOT NULL,
+    price_cents INTEGER NOT NULL,
+    quantity TEXT NOT NULL,
+    unit_label TEXT NOT NULL,
+    unit_price_micros INTEGER NOT NULL,
+    prime INTEGER NOT NULL,
+    price_as_of TEXT NOT NULL,
+    go_path TEXT NOT NULL,
+    brand TEXT NULL,
+    is_refill INTEGER NULL,
+    is_commercial INTEGER NULL,
+    pack_count INTEGER NULL,
+    scent TEXT NULL,
+    eligible INTEGER NOT NULL,
+    failed_rule TEXT NULL,
+    PRIMARY KEY (order_id, rank)
 );
 CREATE TABLE IF NOT EXISTS order_history (
     id INTEGER PRIMARY KEY,
@@ -81,7 +99,7 @@ CREATE TABLE IF NOT EXISTS approvals (
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS orders_mac_state ON orders(mac, state);
-CREATE INDEX IF NOT EXISTS orders_spend ON orders(state, dry_run, placed_at);
+CREATE INDEX IF NOT EXISTS orders_spend ON orders(state, placed_at);
 CREATE INDEX IF NOT EXISTS approvals_order ON approvals(order_id);
 CREATE INDEX IF NOT EXISTS press_log_outcome ON press_log(outcome, mac);
 """
@@ -89,13 +107,16 @@ CREATE INDEX IF NOT EXISTS press_log_outcome ON press_log(outcome, mac);
 # Columns a transition or update may set, besides state/reason/timestamps.
 UPDATABLE = frozenset(
     {
-        "purchase_asin",
-        "is_substitute",
-        "title",
-        "unit_price_cents",
-        "availability",
-        "delivery_estimate",
-        "order_number",
+        "pick_rank",
+        "pick_asin",
+        "pick_title",
+        "pick_price_cents",
+        "pick_unit_price_micros",
+        "pick_unit_label",
+        "pick_prime",
+        "pick_price_as_of",
+        "pick_go_path",
+        "listings_checked",
         "buyer_status",
         "browser_session_id",
     }
@@ -112,6 +133,14 @@ def ts(dt: datetime) -> str:
 
 def parse_ts(value: str | None) -> datetime | None:
     return None if value is None else datetime.fromisoformat(value)
+
+
+def to_micros(amount: Decimal) -> int:
+    return int((amount.quantize(MICRO) * 1_000_000).to_integral_value())
+
+
+def from_micros(micros: int) -> Decimal:
+    return (Decimal(micros) / 1_000_000).quantize(MICRO)
 
 
 def local_day_bounds(now: datetime, tz: tzinfo | None = None) -> tuple[datetime, datetime]:
@@ -132,23 +161,52 @@ def local_day_bounds(now: datetime, tz: tzinfo | None = None) -> tuple[datetime,
     return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
 
 
+class ListingRecord(Protocol):
+    """What the store needs from a Listing (buyer.schemas.Listing satisfies it)."""
+
+    @property
+    def rank(self) -> int: ...
+    @property
+    def asin(self) -> str: ...
+    @property
+    def title(self) -> str: ...
+    @property
+    def price(self) -> Decimal: ...
+    @property
+    def quantity(self) -> Decimal: ...
+    @property
+    def unit_label(self) -> str: ...
+    @property
+    def unit_price(self) -> Decimal: ...
+    @property
+    def prime(self) -> bool: ...
+    @property
+    def price_as_of(self) -> str: ...
+    @property
+    def go_path(self) -> str: ...
+    @property
+    def attributes(self) -> Any: ...
+
+
 @dataclass(frozen=True)
 class Order:
     id: str
     mac: str
     button_name: str
-    asin: str
-    purchase_asin: str
-    is_substitute: bool
-    quantity: int
-    title: str | None
-    unit_price_cents: int | None
-    availability: str | None
-    delivery_estimate: str | None
+    query: str
+    unit: str
+    pick_rank: int | None
+    pick_asin: str | None
+    pick_title: str | None
+    pick_price_cents: int | None
+    pick_unit_price_micros: int | None
+    pick_unit_label: str | None
+    pick_prime: bool | None
+    pick_price_as_of: str | None
+    pick_go_path: str | None
+    listings_checked: int | None
     state: State
     reason: str | None
-    dry_run: bool
-    order_number: str | None
     buyer_status: str | None
     browser_session_id: str | None
     created_at: datetime
@@ -156,37 +214,66 @@ class Order:
     placed_at: datetime | None
 
     @property
-    def unit_price(self) -> Decimal | None:
-        return None if self.unit_price_cents is None else from_cents(self.unit_price_cents)
+    def pick_price(self) -> Decimal | None:
+        return None if self.pick_price_cents is None else from_cents(self.pick_price_cents)
 
     @property
-    def total_cents(self) -> int | None:
-        return None if self.unit_price_cents is None else self.unit_price_cents * self.quantity
+    def pick_unit_price(self) -> Decimal | None:
+        m = self.pick_unit_price_micros
+        return None if m is None else from_micros(m)
+
+    @property
+    def go_url(self) -> str | None:
+        return None if self.pick_go_path is None else f"https://pricecrow.com{self.pick_go_path}"
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Order:
+        prime = row["pick_prime"]
         return cls(
             id=row["id"],
             mac=row["mac"],
             button_name=row["button_name"],
-            asin=row["asin"],
-            purchase_asin=row["purchase_asin"],
-            is_substitute=bool(row["is_substitute"]),
-            quantity=row["quantity"],
-            title=row["title"],
-            unit_price_cents=row["unit_price_cents"],
-            availability=row["availability"],
-            delivery_estimate=row["delivery_estimate"],
+            query=row["query"],
+            unit=row["unit"],
+            pick_rank=row["pick_rank"],
+            pick_asin=row["pick_asin"],
+            pick_title=row["pick_title"],
+            pick_price_cents=row["pick_price_cents"],
+            pick_unit_price_micros=row["pick_unit_price_micros"],
+            pick_unit_label=row["pick_unit_label"],
+            pick_prime=None if prime is None else bool(prime),
+            pick_price_as_of=row["pick_price_as_of"],
+            pick_go_path=row["pick_go_path"],
+            listings_checked=row["listings_checked"],
             state=State(row["state"]),
             reason=row["reason"],
-            dry_run=bool(row["dry_run"]),
-            order_number=row["order_number"],
             buyer_status=row["buyer_status"],
             browser_session_id=row["browser_session_id"],
             created_at=parse_ts(row["created_at"]),  # type: ignore[arg-type]
             updated_at=parse_ts(row["updated_at"]),  # type: ignore[arg-type]
             placed_at=parse_ts(row["placed_at"]),
         )
+
+
+@dataclass(frozen=True)
+class StoredListing:
+    rank: int
+    asin: str
+    title: str
+    price: Decimal
+    quantity: Decimal
+    unit_label: str
+    unit_price: Decimal
+    prime: bool
+    price_as_of: str
+    go_path: str
+    brand: str | None
+    is_refill: bool | None
+    is_commercial: bool | None
+    pack_count: int | None
+    scent: str | None
+    eligible: bool
+    failed_rule: str | None
 
 
 @dataclass(frozen=True)
@@ -198,14 +285,30 @@ class Press:
     order_id: str | None
 
 
-SpendResult = Literal["ordering", "spend_cap", "lock_timeout", "not_approved"]
+def pick_fields(listing: ListingRecord, checked: int) -> dict[str, Any]:
+    return {
+        "pick_rank": listing.rank,
+        "pick_asin": listing.asin,
+        "pick_title": listing.title,
+        "pick_price_cents": to_cents(listing.price),
+        "pick_unit_price_micros": to_micros(listing.unit_price),
+        "pick_unit_label": listing.unit_label,
+        "pick_prime": int(listing.prime),
+        "pick_price_as_of": listing.price_as_of,
+        "pick_go_path": listing.go_path,
+        "listings_checked": checked,
+    }
+
+
+def _opt_bool(value: Any) -> bool | None:
+    return None if value is None else bool(value)
 
 
 class Store:
     """Thread-safe wrapper around one SQLite connection.
 
     Several `Store` objects (threads or processes) may share one file; `BEGIN IMMEDIATE`
-    serializes the spend-cap check and transition between them (Requirement 9.10).
+    serializes the spend-cap check and transition between them (Requirement 9.4).
     """
 
     def __init__(
@@ -293,9 +396,8 @@ class Store:
         *,
         mac: str,
         button_name: str,
-        asin: str,
-        quantity: int,
-        dry_run: bool,
+        query: str,
+        unit: str,
         pressed_at: datetime | None = None,
     ) -> Order:
         """Create an Order in `pressed` and log the accepted press, in one transaction."""
@@ -303,11 +405,10 @@ class Store:
         now = self._now()
         with self.tx() as c:
             c.execute(
-                "INSERT INTO orders(id, mac, button_name, asin, purchase_asin, quantity, state,"
-                " dry_run, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (order_id, mac, button_name, asin, asin, quantity, State.PRESSED.value,
-                 int(dry_run), now, now),
-            )  # fmt: skip
+                "INSERT INTO orders(id, mac, button_name, query, unit, state, created_at,"
+                " updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                (order_id, mac, button_name, query, unit, State.PRESSED.value, now, now),
+            )
             c.execute(
                 "INSERT INTO order_history(order_id, from_state, to_state, at) VALUES (?,?,?,?)",
                 (order_id, None, State.PRESSED.value, now),
@@ -341,6 +442,15 @@ class Store:
             ).fetchall()
         return [Order.from_row(r) for r in rows]
 
+    def latest_order_per_button(self) -> list[Order]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT o.* FROM orders o JOIN (SELECT mac, MAX(created_at) AS m FROM orders"
+                " GROUP BY mac) last ON o.mac = last.mac AND o.created_at = last.m"
+                " ORDER BY o.created_at DESC"
+            ).fetchall()
+        return [Order.from_row(r) for r in rows]
+
     def history(self, order_id: str) -> list[tuple[str | None, str, datetime, str | None]]:
         with self._lock:
             rows = self._conn.execute(
@@ -359,15 +469,69 @@ class Store:
             ).fetchone()
         return row is not None
 
-    def last_real_placed_at(self, mac: str) -> datetime | None:
-        """Latest placed, non-dry-run Order for the Button. Dry runs never feed Cooldown."""
+    def last_placed_at(self, mac: str) -> datetime | None:
+        """Latest Order the user marked "Bought it" for the Button (starts the Cooldown)."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT MAX(placed_at) FROM orders WHERE mac = ? AND state = 'placed'"
-                " AND dry_run = 0",
-                (mac,),
+                "SELECT MAX(placed_at) FROM orders WHERE mac = ? AND state = 'placed'", (mac,)
             ).fetchone()
         return parse_ts(row[0])
+
+    # --- listings ---------------------------------------------------------------------
+
+    def save_listings(
+        self, order_id: str, listings: Iterable[ListingRecord], verdicts: Iterable[Verdict]
+    ) -> None:
+        by_rank = {v.rank: v for v in verdicts}
+        with self.tx() as c:
+            c.execute("DELETE FROM listings WHERE order_id = ?", (order_id,))
+            for item in listings:
+                v = by_rank.get(item.rank)
+                a = item.attributes
+                c.execute(
+                    "INSERT INTO listings(order_id, rank, asin, title, price_cents, quantity,"
+                    " unit_label, unit_price_micros, prime, price_as_of, go_path, brand,"
+                    " is_refill, is_commercial, pack_count, scent, eligible, failed_rule)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        order_id, item.rank, item.asin, item.title, to_cents(item.price),
+                        str(item.quantity), item.unit_label, to_micros(item.unit_price),
+                        int(item.prime), item.price_as_of, item.go_path,
+                        getattr(a, "brand", None),
+                        None if a is None or a.is_refill is None else int(a.is_refill),
+                        None if a is None or a.is_commercial is None else int(a.is_commercial),
+                        getattr(a, "pack_count", None), getattr(a, "scent", None),
+                        int(bool(v and v.eligible)), v.failed_rule if v else "not_evaluated",
+                    ),
+                )  # fmt: skip
+
+    def listings(self, order_id: str) -> list[StoredListing]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM listings WHERE order_id = ? ORDER BY rank", (order_id,)
+            ).fetchall()
+        return [
+            StoredListing(
+                rank=r["rank"],
+                asin=r["asin"],
+                title=r["title"],
+                price=from_cents(r["price_cents"]),
+                quantity=Decimal(r["quantity"]),
+                unit_label=r["unit_label"],
+                unit_price=from_micros(r["unit_price_micros"]),
+                prime=bool(r["prime"]),
+                price_as_of=r["price_as_of"],
+                go_path=r["go_path"],
+                brand=r["brand"],
+                is_refill=_opt_bool(r["is_refill"]),
+                is_commercial=_opt_bool(r["is_commercial"]),
+                pack_count=r["pack_count"],
+                scent=r["scent"],
+                eligible=bool(r["eligible"]),
+                failed_rule=r["failed_rule"],
+            )
+            for r in rows
+        ]
 
     # --- transitions ------------------------------------------------------------------
 
@@ -433,46 +597,18 @@ class Store:
 
     # --- spend cap --------------------------------------------------------------------
 
-    def _placed_total_cents(self, c: sqlite3.Connection, now: datetime) -> int:
-        start, end = local_day_bounds(now, self.tz)
+    def placed_total_cents_in_tx(self, c: sqlite3.Connection) -> int:
+        start, end = local_day_bounds(self.clock.now(), self.tz)
         row = c.execute(
-            "SELECT COALESCE(SUM(unit_price_cents * quantity), 0) FROM orders"
-            " WHERE state = 'placed' AND dry_run = 0 AND placed_at >= ? AND placed_at < ?",
+            "SELECT COALESCE(SUM(pick_price_cents), 0) FROM orders"
+            " WHERE state = 'placed' AND placed_at >= ? AND placed_at < ?",
             (ts(start), ts(end)),
         ).fetchone()
         return int(row[0])
 
     def placed_total_today(self) -> Decimal:
         with self._lock:
-            return from_cents(self._placed_total_cents(self._conn, self.clock.now()))
-
-    def approved_to_ordering(self, order_id: str, cap: Decimal) -> SpendResult:
-        """Spend-cap check and `approved -> ordering` (or `failed/spend_cap`), atomically.
-
-        A lock timeout leaves the Order `approved` and returns "lock_timeout".
-        """
-        try:
-            with self.tx(immediate=True) as c:
-                row = c.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-                if row is None or row["state"] != State.APPROVED.value:
-                    return "not_approved"
-                order = Order.from_row(row)
-                if order.total_cents is None:
-                    raise ValueError(f"order {order_id} has no price")
-                placed = from_cents(self._placed_total_cents(c, self.clock.now()))
-                decision = decide_spend(placed, from_cents(order.total_cents), cap)
-                if isinstance(decision, Allow):
-                    self.transition_in_tx(c, order_id, State.ORDERING, None, {})
-                    return "ordering"
-                self.transition_in_tx(c, order_id, State.FAILED, decision.reason, {})
-                return "spend_cap"
-        except sqlite3.OperationalError as exc:
-            if "locked" in str(exc) or "busy" in str(exc):
-                log.error(
-                    "spend-cap check for order %s hit a lock timeout; left approved", order_id
-                )
-                return "lock_timeout"
-            raise
+            return from_cents(self.placed_total_cents_in_tx(self._conn))
 
     def approval_expiry(self, order_id: str) -> datetime | None:
         with self._lock:

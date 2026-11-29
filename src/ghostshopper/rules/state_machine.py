@@ -1,4 +1,4 @@
-"""Order state machine (Requirement 10)."""
+"""Order state machine (Requirement 10, revision 2)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,6 @@ class State(str, Enum):
     PRESSED = "pressed"
     QUOTED = "quoted"
     AWAITING_APPROVAL = "awaiting_approval"
-    APPROVED = "approved"
-    ORDERING = "ordering"
     PLACED = "placed"
     DENIED = "denied"
     EXPIRED = "expired"
@@ -28,13 +26,9 @@ ALLOWED: frozenset[tuple[State, State]] = frozenset(
         (S.PRESSED, S.FAILED),
         (S.QUOTED, S.AWAITING_APPROVAL),
         (S.QUOTED, S.FAILED),
-        (S.AWAITING_APPROVAL, S.APPROVED),
+        (S.AWAITING_APPROVAL, S.PLACED),
         (S.AWAITING_APPROVAL, S.DENIED),
         (S.AWAITING_APPROVAL, S.EXPIRED),
-        (S.APPROVED, S.ORDERING),
-        (S.APPROVED, S.FAILED),
-        (S.ORDERING, S.PLACED),
-        (S.ORDERING, S.FAILED),
     }
 )
 

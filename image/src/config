@@ -1,0 +1,9 @@
+export DIST_NAME=GhostShopperOS
+export DIST_VERSION=0.1.0
+# Minimal: the CustomPiOS base and network modules, then GhostShopper. No GUI, no browser.
+export MODULES="base(network, ghostshopper)"
+export BASE_BOARD="${BASE_BOARD:-raspberrypiarm64}"
+export BASE_IMAGE_ENLARGEROOT=800
+export BASE_IMAGE_RESIZEROOT=200
+export RPI_IMAGER_NAME="${DIST_NAME}"
+export RPI_IMAGER_DESCRIPTION="Brings Amazon Dash buttons back: listener and agent service for GhostShopper"

@@ -1,0 +1,12 @@
+# GhostShopper secrets for the agent service. Fill in on the Pi; the image ships no values.
+# Permissions: root:ghostshopper 0640. Restart after editing:
+#   sudo systemctl restart ghostshopper-agent
+#
+# ntfy access token for the notification and reply topics.
+NTFY_ACCESS_TOKEN=
+# Invoke credential from `aws iam create-access-key --user-name <InvokeUserName>`.
+# It can only invoke the Buyer endpoint.
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
+AWS_REGION=
+# NOVA_ACT_API_KEY is not needed on the Pi. The Buyer reads it from Secrets Manager.

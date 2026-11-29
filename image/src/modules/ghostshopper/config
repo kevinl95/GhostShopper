@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# GhostShopper module defaults. No secrets belong here: the image ships none.
+[ -n "$GHOSTSHOPPER_VENV" ] || GHOSTSHOPPER_VENV=/opt/ghostshopper/venv
+[ -n "$GHOSTSHOPPER_USER" ] || GHOSTSHOPPER_USER=ghostshopper

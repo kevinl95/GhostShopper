@@ -2,46 +2,50 @@
 
 ## Languages and runtimes
 
-- Python 3.10+ for every component.
-- Pydantic for config models and the Nova Act `act_get` schema.
+- Python 3.10+ on the Pi; Python 3.13 in the Buyer runtime (AgentCore direct code, arm64).
+- Pydantic v2 for config models and wire schemas.
 
 ## Components and libraries
 
 | Component | Technology |
 |---|---|
 | Listener (Pi) | scapy for ARP/DHCP sniffing, pcap-file input for tests |
-| Agent service (Pi) | FastAPI, SQLite, httpx for outbound HTTP and the ntfy JSON stream |
-| Status page | Served by the agent service, live updates (SSE or WebSocket, design decides) |
-| Buyer | Nova Act SDK workflow on AWS AgentCore Runtime, using AgentCore Browser |
-| Notifier | ntfy (self-hosted or ntfy.sh), JSON action buttons, access-token auth |
-| CLI | `undash` with `setup` and `discover` subcommands |
-| Config | YAML, validated at load |
-| Image | CustomPiOS minimal image built by a GitHub Action |
-| AWS provisioning | IaC (CDK or CloudFormation, design picks one) |
-| Tests | pytest |
+| Agent service (Pi) | FastAPI, SQLite (WAL), httpx for ntfy publish and the JSON stream |
+| Status page | Served by the agent service, Server-Sent Events |
+| Buyer | Nova Act SDK on AWS AgentCore Runtime, AgentCore Browser (`aws.browser.v1`, no profile); PriceCrow cards parsed with stdlib `html.parser`; Nova Act `act_get` for listing attributes |
+| Notifier | ntfy (self-hosted or ntfy.sh), view + http action buttons, access-token auth |
+| CLI | `undash setup`, `undash discover` |
+| Config | YAML, strict Pydantic validation |
+| Image | CustomPiOS arm64 image built by a GitHub Action |
+| AWS provisioning | AWS CDK in Python, L1 `Cfn*` constructs (`infra/`) |
+| Tests | pytest, Hypothesis (≥100 examples), pytest-socket (no network), pytest-cov |
+| Lint and types | ruff, mypy (strict on `rules/` and `config/`) |
 
 ## Architecture constraints
 
-- No x86 host. The Pi runs the listener and the agent service only.
-- The agent service invokes the buyer workflow with an IAM credential that can invoke one AgentCore Runtime endpoint and nothing else.
-- Buyer sessions start from an AgentCore Browser profile that holds the Amazon login.
-- Secrets come from environment variables: Nova Act API key, ntfy access token, AWS credentials. Secrets are never written to config files, logs, or the SQLite database.
-- Buyer tests use Python-level fakes of the workflow client.
+- The Pi runs the listener and the agent service only. It holds the ntfy token and an IAM credential that can invoke one AgentCore Runtime endpoint and nothing else.
+- The Buyer sends no request to Amazon store domains or PriceCrow `/go/` paths (route guard). It closes stray browser tabs and uses only Nova Act's page.
+- AgentCore allows one CDP connection per browser session: everything goes through Nova Act's Playwright connection.
+- The AgentCore Python runtime lacks `libatomic.so.1`; the Buyer zip ships it and Node starts through a wrapper (`PLAYWRIGHT_NODEJS_PATH`).
+- Nova Act schemas must be flat and plain-typed (no `anyOf`/null, no `$ref`).
+- Secrets come from environment variables or Secrets Manager. Never in config files, logs, or SQLite.
+- Buyer tests use fakes of the workflow client and a synthetic PriceCrow fixture.
 
 ## Conventions
 
-- Every outbound HTTP request and every cloud browser session sets a user agent containing `Agent/ghostshopper`.
-- Order rules and the state machine are pure functions with no I/O, so pytest covers them directly.
-- Order states: pressed, quoted, awaiting_approval, approved, ordering, placed, denied, expired, failed.
+- Every website request carries a user agent containing `Agent/ghostshopper`: the browser keeps its own user agent and appends `NovaAct Agent/ghostshopper`; Pi requests send `ghostshopper/0.1 Agent/ghostshopper`. Private-IP AgentCore infrastructure requests are exempt.
+- Order rules, filter rules and the state machine are pure functions with no I/O.
+- Order states: pressed, quoted, awaiting_approval, placed, denied, expired, failed.
 
 ```python
 USER_AGENT = "ghostshopper/0.1 Agent/ghostshopper"
-
 # Shape of the JSON body an ntfy action button POSTs to the reply topic.
-reply_body = {"order_id": "…", "token": "…", "decision": "approve"}  # or "deny"
+reply_body = {"order_id": "…", "token": "…", "decision": "bought"}  # or "skip"
 ```
 
 ## Commands
 
-- Tests: `pytest`
-- Lint/format tooling is chosen in the design.
+- Tests: `.venv/bin/pytest` (rules gate: `--cov=ghostshopper.rules --cov-fail-under=95`)
+- Lint and types: `.venv/bin/ruff check src tests infra`, `.venv/bin/mypy src/ghostshopper`
+- Buyer zip: `infra/build_buyer.sh`; deploy: `npx aws-cdk@2 deploy GhostShopper --app ".venv/bin/python app.py" -c region=us-east-1 -c account=<id>` from `infra/`
+- Live check: `python infra/spikes/live_search.py --config <config.yaml>`

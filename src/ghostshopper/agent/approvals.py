@@ -1,8 +1,9 @@
-"""Approval tokens (Requirement 7).
+"""Pick offers and Reply_Tokens (Requirements 6, 7, 9).
 
 A token is `secrets.token_urlsafe(32)` (256 bits). Only its SHA-256 hash is stored. It expires
-10 minutes after creation and is accepted for exactly one reply. Accepting a reply and the
-Order transition happen in one transaction.
+when the Decision_Window ends and is accepted for exactly one reply. Offering a pick (spend
+check, transition to awaiting_approval, token row) and accepting a reply (transition, token
+use) each happen in one transaction.
 """
 
 from __future__ import annotations
@@ -11,22 +12,26 @@ import asyncio
 import hashlib
 import logging
 import secrets
+import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from decimal import Decimal
+from typing import Any, Literal
 
 from ghostshopper.agent.store import Store, ts
-from ghostshopper.rules import State
+from ghostshopper.common import from_cents
+from ghostshopper.rules import Allow, State, decide_spend
 
 log = logging.getLogger(__name__)
 
-APPROVAL_TTL = timedelta(minutes=10)
+DEFAULT_WINDOW = timedelta(minutes=60)
 SWEEP_INTERVAL = 5.0
 
 RejectReason = Literal[
     "unknown", "used", "expired", "order_mismatch", "bad_decision", "order_not_awaiting"
 ]
+Decision = Literal["bought", "skip"]
 
 
 def hash_token(token: str) -> str:
@@ -45,7 +50,7 @@ class Reply:
 @dataclass(frozen=True)
 class Accepted:
     order_id: str
-    decision: Literal["approve", "deny"]
+    decision: Decision
 
 
 @dataclass(frozen=True)
@@ -57,26 +62,49 @@ class Rejected:
 ReplyOutcome = Accepted | Rejected
 
 
+@dataclass(frozen=True)
+class Offer:
+    """Result of offering a Pick: a token to send, or the reason it was not offered."""
+
+    token: str | None
+    outcome: Literal["offered", "spend_cap", "not_quoted", "lock_timeout"]
+
+
 class Approvals:
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, window: timedelta = DEFAULT_WINDOW) -> None:
         self.store = store
+        self.window = window
 
-    def request_approval(self, order_id: str) -> str | None:
-        """Create a token and move the Order `quoted -> awaiting_approval` in one transaction.
+    def offer_pick(
+        self, order_id: str, pick_fields: dict[str, Any], pick_price: Decimal, cap: Decimal
+    ) -> Offer:
+        """Spend check + `quoted -> awaiting_approval` (or `failed/spend_cap`) + token, atomically.
 
-        Returns the raw token (for the notification only) or None if the transition is illegal.
+        The pick fields are stored either way, so a spend_cap notice can name the Pick.
         """
         token = secrets.token_urlsafe(32)
         now = self.store.clock.now()
-        with self.store.tx() as c:
-            if not self.store.transition_in_tx(c, order_id, State.AWAITING_APPROVAL, None, {}):
-                return None
-            c.execute(
-                "INSERT INTO approvals(token_hash, order_id, created_at, expires_at)"
-                " VALUES (?,?,?,?)",
-                (hash_token(token), order_id, ts(now), ts(now + APPROVAL_TTL)),
-            )
-        return token
+        try:
+            with self.store.tx(immediate=True) as c:
+                row = c.execute("SELECT state FROM orders WHERE id = ?", (order_id,)).fetchone()
+                if row is None or row["state"] != State.QUOTED.value:
+                    return Offer(None, "not_quoted")
+                spent = from_cents(self.store.placed_total_cents_in_tx(c))
+                if not isinstance(decide_spend(spent, pick_price, cap), Allow):
+                    self.store.transition_in_tx(c, order_id, State.FAILED, "spend_cap", pick_fields)
+                    return Offer(None, "spend_cap")
+                self.store.transition_in_tx(c, order_id, State.AWAITING_APPROVAL, None, pick_fields)
+                c.execute(
+                    "INSERT INTO approvals(token_hash, order_id, created_at, expires_at)"
+                    " VALUES (?,?,?,?)",
+                    (hash_token(token), order_id, ts(now), ts(now + self.window)),
+                )
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc) or "busy" in str(exc):
+                log.error("pick offer for order %s hit a lock timeout; left quoted", order_id)
+                return Offer(None, "lock_timeout")
+            raise
+        return Offer(token, "offered")
 
     def expires_at(self, order_id: str) -> datetime | None:
         return self.store.approval_expiry(order_id)
@@ -105,12 +133,12 @@ class Approvals:
                 return Rejected(reply.order_id, "used")
             if now >= datetime.fromisoformat(row["expires_at"]):
                 return Rejected(reply.order_id, "expired")
-            if reply.decision not in ("approve", "deny"):
+            if reply.decision not in ("bought", "skip"):
                 return Rejected(reply.order_id, "bad_decision")
             target, reason = (
-                (State.APPROVED, None)
-                if reply.decision == "approve"
-                else (State.DENIED, "user_denied")
+                (State.PLACED, None)
+                if reply.decision == "bought"
+                else (State.DENIED, "user_skipped")
             )
             if not self.store.transition_in_tx(c, reply.order_id, target, reason, {}):
                 return Rejected(reply.order_id, "order_not_awaiting")
@@ -121,7 +149,7 @@ class Approvals:
             return Accepted(reply.order_id, reply.decision)  # type: ignore[arg-type]
 
     def sweep(self) -> list[str]:
-        """Move every `awaiting_approval` Order past its expiry to `expired`. Returns their IDs."""
+        """Move every `awaiting_approval` Order past its window to `expired`. Returns their IDs."""
         now = ts(self.store.clock.now())
         expired: list[str] = []
         with self.store.tx() as c:
@@ -132,10 +160,10 @@ class Approvals:
                 (now,),
             ).fetchall()
             for r in rows:
-                if self.store.transition_in_tx(c, r["id"], State.EXPIRED, "approval_timeout", {}):
+                if self.store.transition_in_tx(c, r["id"], State.EXPIRED, "decision_timeout", {}):
                     expired.append(r["id"])
         for order_id in expired:
-            log.info("approval for order %s expired", order_id)
+            log.info("decision window for order %s expired", order_id)
         return expired
 
     async def run_sweeper(

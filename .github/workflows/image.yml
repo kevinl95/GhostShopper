@@ -1,0 +1,103 @@
+name: Pi image
+
+# Manual runs and release tags only. Ordinary pushes do not build an image.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      BASE_BOARD: raspberrypiarm64
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coreutils p7zip-full qemu-user-static qemu-user-binfmt \
+            python3-git python3-yaml file xz-utils
+
+      - name: Check out GhostShopper
+        uses: actions/checkout@v4
+        with:
+          path: repository
+
+      - name: Check out CustomPiOS
+        uses: actions/checkout@v4
+        with:
+          repository: guysoft/CustomPiOS
+          ref: devel
+          path: CustomPiOS
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the GhostShopper wheel into the image module
+        run: |
+          python -m pip install --upgrade build
+          python -m build --wheel --outdir repository/image/src/modules/ghostshopper/filesystem/opt/ghostshopper/dist repository
+          cp repository/config.example.yaml repository/image/src/modules/ghostshopper/filesystem/root/etc/ghostshopper/
+
+      - name: Update CustomPiOS paths
+        run: |
+          cd repository/image/src
+          ../../../CustomPiOS/src/update-custompios-paths
+
+      - name: Download the base image
+        run: |
+          cd repository/image/src
+          export DIST_PATH=$(pwd)
+          export CUSTOM_PI_OS_PATH=$(cat custompios_path)
+          $CUSTOM_PI_OS_PATH/base_image_downloader_wrapper.sh
+
+      - name: Build the image
+        run: |
+          sudo modprobe loop
+          cd repository/image/src
+          sudo BASE_BOARD=$BASE_BOARD bash -x ./build_dist
+
+      - name: Compress
+        id: out
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          [ "${GITHUB_REF_TYPE}" = "tag" ] || VERSION="$(date +%Y%m%d)-${GITHUB_SHA::7}"
+          NAME="ghostshopper-${VERSION}-arm64.img"
+          cp repository/image/src/workspace/*.img "$NAME"
+          xz -T0 -6 "$NAME"
+          sha256sum "$NAME.xz" > "$NAME.xz.sha256"
+          echo "file=$NAME.xz" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostshopper-image
+          path: |
+            ${{ steps.out.outputs.file }}
+            ${{ steps.out.outputs.file }}.sha256
+          if-no-files-found: error
+
+  release:
+    # Attach the image to the GitHub release that matches the tag.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ghostshopper-image
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ghostshopper-*.img.xz ghostshopper-*.img.xz.sha256

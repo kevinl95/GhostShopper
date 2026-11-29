@@ -14,6 +14,24 @@ from typing import Any
 
 import pytest
 
+try:
+    # scapy reads the routing table over a netlink socket the first time it is imported.
+    # Import it here, before pytest-socket blocks sockets for each test.
+    import ghostshopper.listener.classify  # noqa: F401
+except ImportError:  # the `pi` extra is not installed
+    pass
+
+from hypothesis import HealthCheck, settings
+
+# Design: every property test runs at least 100 examples.
+settings.register_profile(
+    "ghostshopper",
+    max_examples=100,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+settings.load_profile("ghostshopper")
+
 FORBIDDEN_PREFIXES = ("AWS_", "NOVA_ACT_")
 
 

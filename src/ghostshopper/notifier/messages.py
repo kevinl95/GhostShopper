@@ -1,45 +1,64 @@
-"""Notification text and ntfy payload rendering. Pure functions, no I/O."""
+"""Notification text and ntfy payload rendering (revision 2). Pure functions, no I/O."""
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
+import re
 from decimal import Decimal
 from typing import Any
 
 from ghostshopper.common import USER_AGENT
 
-SUBSTITUTE_MARKER = "Substitute:"
+GO_URL = re.compile(r"^https://pricecrow\.com/go/[A-Z0-9]{10}(\?s=\d{1,12})?$")
 
 REASON_TEXT = {
-    "invalid_quote": "the product page could not be read",
-    "out_of_stock": "the product is out of stock",
-    "over_max_price": "the price is above your max_price",
-    "no_substitute": "no substitute was offered",
-    "spend_cap": "the purchase would exceed today's spend cap",
-    "buyer_unavailable": "the buyer could not be reached",
-    "user_agent_unverified": "the buyer could not confirm its Agent user agent",
-    "verification_timeout": "Amazon verification was not completed within 10 minutes",
-    "interrupted": "the service restarted mid-order",
-    "price_changed": "the checkout price was higher than the approved price",
-    "purchase_error": "Amazon reported an error during checkout",
-    "user_denied": "you denied it",
-    "approval_timeout": "no reply within 10 minutes",
+    "invalid_listings": "the PriceCrow page could not be read",
+    "site_blocked": "PriceCrow did not return a results page",
+    "user_agent_unverified": "the agent could not confirm its Agent user agent",
+    "buyer_unavailable": "the cloud agent could not be reached",
+    "no_match": "no listing passed your filter rules",
+    "spend_cap": "it would exceed today's spend cap",
+    "interrupted": "the service restarted mid-lookup",
+    "user_skipped": "you skipped it",
+    "decision_timeout": "no reply in time",
 }
-
-CHECK_ACCOUNT = "Check your Amazon account to see whether an order was placed."
 
 
 def money(value: Decimal) -> str:
     return f"${value:,.2f}"
 
 
-def approval_text(title: str, price: Decimal, delivery: str) -> str:
-    return f"{title} is {money(price)}, arriving {delivery}. Approve?"
+def unit_price_text(value: Decimal) -> str:
+    """13.3¢ under a dollar (one decimal, two below 10¢), otherwise dollars."""
+    if value < Decimal("0.10"):
+        return f"{value * 100:.2f}¢"
+    if value < Decimal(1):
+        return f"{value * 100:.1f}¢"
+    return f"${value:,.2f}"
 
 
-def approval_title(button_name: str, substitute: bool) -> str:
-    return f"{SUBSTITUTE_MARKER} {button_name}" if substitute else button_name
+def singular(unit_label: str) -> str:
+    """'fluid ounces' -> 'fluid ounce' for "per …" text."""
+    label = unit_label.strip()
+    return label[:-1] if label.endswith("s") and not label.endswith("ss") else label
+
+
+def pick_text(
+    *,
+    button_name: str,
+    title: str,
+    price: Decimal,
+    unit_price: Decimal,
+    unit_label: str,
+    prime: bool,
+    price_as_of: str,
+) -> str:
+    prime_text = ", Prime" if prime else ""
+    return (
+        f"{button_name}: {title} is {money(price)} "
+        f"({unit_price_text(unit_price)} per {singular(unit_label)}){prime_text}, "
+        f"price as of {price_as_of}. Amazon's price at checkout applies."
+    )
 
 
 def reply_body(order_id: str, token: str, decision: str) -> str:
@@ -48,7 +67,7 @@ def reply_body(order_id: str, token: str, decision: str) -> str:
     )
 
 
-def approval_payload(
+def pick_payload(
     *,
     notification_topic: str,
     ntfy_url: str,
@@ -59,10 +78,15 @@ def approval_payload(
     button_name: str,
     title: str,
     price: Decimal,
-    delivery: str,
-    substitute: bool,
+    unit_price: Decimal,
+    unit_label: str,
+    prime: bool,
+    price_as_of: str,
+    go_url: str,
 ) -> dict[str, Any]:
-    """ntfy JSON publish body with Approve and Deny `http` actions (Requirements 6.2-6.5)."""
+    """ntfy JSON publish body: Open (view) + Bought it + Skip (Requirements 6.2-6.5)."""
+    if not GO_URL.match(go_url):
+        raise ValueError("go_url must be a PriceCrow /go/ link")
     reply_url = f"{ntfy_url.rstrip('/')}/{reply_topic}"
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -70,7 +94,7 @@ def approval_payload(
         "User-Agent": USER_AGENT,
     }
 
-    def action(label: str, decision: str) -> dict[str, Any]:
+    def reply(label: str, decision: str) -> dict[str, Any]:
         return {
             "action": "http",
             "label": label,
@@ -81,56 +105,49 @@ def approval_payload(
             "clear": True,
         }
 
-    message = approval_text(title, price, delivery)
-    if substitute:
-        message = f"{SUBSTITUTE_MARKER} {message}"
     return {
         "topic": notification_topic,
-        "title": approval_title(button_name, substitute),
-        "message": message,
-        "tags": ["shopping_cart"] + (["warning"] if substitute else []),
+        "title": f"{button_name}: best unit price",
+        "message": pick_text(
+            button_name=button_name,
+            title=title,
+            price=price,
+            unit_price=unit_price,
+            unit_label=unit_label,
+            prime=prime,
+            price_as_of=price_as_of,
+        ),
+        "click": go_url,
+        "tags": ["shopping_cart"],
         "priority": 4,
-        "actions": [action("Approve", "approve"), action("Deny", "deny")],
+        "actions": [
+            {"action": "view", "label": "Open", "url": go_url, "clear": False},
+            reply("Bought it", "bought"),
+            reply("Skip", "skip"),
+        ],
     }
 
 
 def final_text(
-    button_name: str, state: str, reason: str | None, *, check_account: bool = False
+    button_name: str, state: str, reason: str | None, *, detail: str | None = None
 ) -> str:
-    """Notice for denied, expired and failed Orders (Requirement 6.9).
-
-    `check_account` is set when the Order failed after reaching `ordering`, because the
-    purchase may or may not have gone through.
-    """
+    """Notice for denied, expired and failed Orders (Requirement 6.9)."""
     why = REASON_TEXT.get(reason or "", reason or "no reason given")
     text = f"{button_name}: order {state} ({reason or 'none'}): {why}."
-    if check_account:
-        text += f" {CHECK_ACCOUNT}"
+    if detail:
+        text += f" {detail}"
     return text
 
 
-def placed_text(
-    button_name: str,
-    title: str | None,
-    total: Decimal | None,
-    order_number: str | None,
-    dry_run: bool,
-) -> str:
-    what = title or button_name
-    cost = f" for {money(total)}" if total is not None else ""
-    if dry_run:
-        return f"Dry run: would have ordered {what}{cost}. Stopped before Place Order."
-    return f"Ordered {what}{cost}. Amazon order {order_number}."
+def no_match_detail(checked: int, top_rule: str | None) -> str:
+    if checked == 0:
+        return "PriceCrow returned no listings for this search."
+    rule = f" Most were rejected by {top_rule}." if top_rule else ""
+    return f"Checked {checked} listings.{rule}"
 
 
-def verification_text(region: str, browser_session_id: str, deadline: datetime) -> str:
-    """Never contains a Live View URL: a presigned URL would grant control of the session."""
-    return (
-        "Amazon needs you to verify. Open the AWS console, Bedrock AgentCore, Built-in tools, "
-        f"Browser. Region {region}, session {browser_session_id}. Take over, finish the "
-        "verification, then release control. This expires at "
-        f"{deadline.astimezone().strftime('%H:%M')}."
-    )
+def spend_cap_detail(title: str, price: Decimal, spent: Decimal, cap: Decimal) -> str:
+    return f"Best pick was {title} at {money(price)}; spent today {money(spent)} of {money(cap)}."
 
 
 def simple_payload(topic: str, title: str, message: str, tags: list[str]) -> dict[str, Any]:

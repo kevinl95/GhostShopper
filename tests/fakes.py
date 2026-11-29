@@ -25,15 +25,17 @@ class FakeWorkflowClient:
         self._last: dict[str, Step] = {}
         self._fail_start: dict[str, BaseException] = {}
 
-    def script(self, order_id: str, action: Action, steps: Iterable[Step]) -> None:
+    def script(self, order_id: str, steps: Iterable[Step], action: Action = "search") -> None:
         self._steps[job_id_for(order_id, action)].extend(steps)
 
-    def fail_start(self, order_id: str, action: Action, exc: BaseException | None = None) -> None:
+    def fail_start(
+        self, order_id: str, exc: BaseException | None = None, action: Action = "search"
+    ) -> None:
         self._fail_start[job_id_for(order_id, action)] = exc or BuyerUnavailable("fake outage")
 
     def start(self, request: BuyerRequest) -> JobRef:
         assert request.action != "status"
-        action: Action = request.action
+        action: Action = "search"
         job_id = job_id_for(request.order_id, action)
         self.started.append(request)
         if job_id in self._fail_start:

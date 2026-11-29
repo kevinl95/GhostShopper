@@ -116,15 +116,15 @@ class AgentCoreWorkflowClient:
     def start(self, request: BuyerRequest) -> JobRef:
         if request.action == "status":
             raise ValueError("use poll() for status")
-        action: Action = request.action
+        action: Action = "search"
         ref = JobRef(
             order_id=request.order_id,
             action=action,
             job_id=job_id_for(request.order_id, action),
             session_id=session_id_for(request.order_id, action),
         )
-        # Retry only throttling: the service rejected the call before running it, so a retry
-        # cannot start a second purchase. Any other error is final.
+        # Retry only throttling: the service rejected the call before running it. Any other
+        # error is final (the Order fails with buyer_unavailable).
         for attempt in range(START_RETRIES + 1):
             try:
                 status = self._invoke(ref.session_id, request)

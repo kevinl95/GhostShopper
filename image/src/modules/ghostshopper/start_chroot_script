@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Runs inside the Raspberry Pi OS chroot. Installs the listener, agent service and CLI
+# (the `pi` extra only: no Nova Act, Playwright, Chrome or Chromium), the service user,
+# the example config, an empty env file, and two systemd units.
+set -x
+set -e
+source /common.sh
+install_cleanup_trap
+
+unpack /filesystem/root /
+unpack /filesystem/opt /opt
+
+apt-get update
+apt-get install -y --no-install-recommends python3 python3-venv libpcap0.8 ca-certificates tcpdump
+
+# Service user without a login shell or home directory.
+id -u "${GHOSTSHOPPER_USER}" >/dev/null 2>&1 || \
+  useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "${GHOSTSHOPPER_USER}"
+
+python3 -m venv "${GHOSTSHOPPER_VENV}"
+"${GHOSTSHOPPER_VENV}/bin/pip" install --no-cache-dir --upgrade pip
+WHEEL=$(ls /opt/ghostshopper/dist/ghostshopper-*.whl | head -n1)
+"${GHOSTSHOPPER_VENV}/bin/pip" install --no-cache-dir "${WHEEL}[pi]"
+rm -rf /opt/ghostshopper/dist
+
+# Guard: the image must not carry the cloud-side packages.
+for pkg in nova_act playwright bedrock_agentcore; do
+  if "${GHOSTSHOPPER_VENV}/bin/python" -c "import ${pkg}" 2>/dev/null; then
+    echo "error: ${pkg} must not be installed on the Pi image" >&2
+    exit 1
+  fi
+done
+
+ln -sf "${GHOSTSHOPPER_VENV}/bin/undash" /usr/local/bin/undash
+
+# Config: the example is shipped; the real config.yaml is created by the user.
+chown root:root /etc/ghostshopper /etc/ghostshopper/config.example.yaml
+chmod 0755 /etc/ghostshopper
+chmod 0644 /etc/ghostshopper/config.example.yaml
+# Env file: empty template, readable by root and the service user only.
+chown root:"${GHOSTSHOPPER_USER}" /etc/ghostshopper/env
+chmod 0640 /etc/ghostshopper/env
+
+systemctl enable ghostshopper-agent.service
+systemctl enable ghostshopper-listener.service
+
+apt-get clean

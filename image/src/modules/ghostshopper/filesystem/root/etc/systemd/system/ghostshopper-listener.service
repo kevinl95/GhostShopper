@@ -1,0 +1,28 @@
+[Unit]
+Description=GhostShopper listener (Dash button press detection)
+Wants=network-online.target ghostshopper-agent.service
+After=network-online.target ghostshopper-agent.service
+ConditionPathExists=/etc/ghostshopper/config.yaml
+
+[Service]
+Type=simple
+User=ghostshopper
+Group=ghostshopper
+ExecStart=/opt/ghostshopper/venv/bin/undash-listener --config /etc/ghostshopper/config.yaml --agent-port 8080
+# Raw sockets for sniffing ARP and DHCP; nothing else.
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

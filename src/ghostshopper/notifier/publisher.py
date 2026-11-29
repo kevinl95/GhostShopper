@@ -8,13 +8,12 @@ Publishing is synchronous; the orchestrator calls it through `asyncio.to_thread`
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 import httpx
 
-from ghostshopper.common import USER_AGENT, Clock, SystemClock, from_cents
+from ghostshopper.common import USER_AGENT, Clock, SystemClock
 from ghostshopper.notifier import messages as m
 
 log = logging.getLogger(__name__)
@@ -74,7 +73,7 @@ class Notifier:
         self.reply_topic = reply_topic
         self._token = access_token
 
-    def approval(
+    def pick(
         self,
         *,
         order_id: str,
@@ -82,11 +81,14 @@ class Notifier:
         button_name: str,
         title: str,
         price: Decimal,
-        delivery: str,
-        substitute: bool,
+        unit_price: Decimal,
+        unit_label: str,
+        prime: bool,
+        price_as_of: str,
+        go_url: str,
     ) -> bool:
         return self.publisher.publish(
-            m.approval_payload(
+            m.pick_payload(
                 notification_topic=self.topic,
                 ntfy_url=self.ntfy_url,
                 reply_topic=self.reply_topic,
@@ -96,33 +98,16 @@ class Notifier:
                 button_name=button_name,
                 title=title,
                 price=price,
-                delivery=delivery,
-                substitute=substitute,
+                unit_price=unit_price,
+                unit_label=unit_label,
+                prime=prime,
+                price_as_of=price_as_of,
+                go_url=go_url,
             )
         )
 
     def final(
-        self, button_name: str, state: str, reason: str | None, *, check_account: bool = False
+        self, button_name: str, state: str, reason: str | None, *, detail: str | None = None
     ) -> bool:
-        text = m.final_text(button_name, state, reason, check_account=check_account)
+        text = m.final_text(button_name, state, reason, detail=detail)
         return self.publisher.publish(m.simple_payload(self.topic, button_name, text, ["x"]))
-
-    def placed(
-        self,
-        button_name: str,
-        title: str | None,
-        total_cents: int | None,
-        order_number: str | None,
-        dry_run: bool,
-    ) -> bool:
-        total = None if total_cents is None else from_cents(total_cents)
-        text = m.placed_text(button_name, title, total, order_number, dry_run)
-        return self.publisher.publish(m.simple_payload(self.topic, button_name, text, ["package"]))
-
-    def verification(
-        self, button_name: str, region: str, browser_session_id: str, deadline: datetime
-    ) -> bool:
-        text = m.verification_text(region, browser_session_id, deadline)
-        return self.publisher.publish(
-            m.simple_payload(self.topic, f"{button_name}: verify", text, ["key"])
-        )

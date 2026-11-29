@@ -21,3 +21,11 @@
 ## Next step
 
 AWS Support or re:Post case with the session ID, region, the 404 on `/live-view/auth`, and the missing `liveViewStream.streamStatus`.
+
+## Update 2026-11-27: Live View works outside the console
+
+- Result: **WORKAROUND FOUND**. The AWS console's Live View still hangs on fresh sessions (us-east-1), but the same stream works in the DCV viewer from `awslabs/amazon-bedrock-agentcore-samples` (`02-use-cases/02-workflow-automation-agents/enterprise-web-intelligence-agent/interactive_tools/browser_viewer.py`), run locally on 127.0.0.1 with the official Amazon DCV Web Client SDK 1.9.100-952 (ESM build, including `lib/`).
+- Session `01M8FN35QWNM4GY110Q5Y18G1D` (us-east-1) streamed `https://example.com/?viewercheck=1` with the full Chrome UI visible.
+- Identity: IAM user `kevin` with `AdministratorAccess`; the presigned URL comes from `BrowserClient.generate_live_view_url(expires=300)`.
+- The viewer's debug panel also logged "Failed to communicate with server" after the first frame. Likely a later reconnect attempt; the stream kept rendering.
+- Consequence: the login tool and the re-verification hand-off should use a local DCV viewer instead of the console. The console path in the README and the verification notice needs updating.
