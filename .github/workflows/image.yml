@@ -17,10 +17,20 @@ jobs:
       BASE_BOARD: raspberrypiarm64
     steps:
       - name: Install build dependencies
+        # Ubuntu 26.04 folded qemu-user-static into qemu-user, which is now statically
+        # linked and installs qemu-aarch64 without the -static suffix. CustomPiOS
+        # (devel) looks for either name and copies the binary into the chroot.
         run: |
           sudo apt-get update
-          sudo apt-get install -y coreutils p7zip-full qemu-user-static qemu-user-binfmt \
+          sudo apt-get install -y coreutils p7zip-full qemu-user qemu-user-binfmt \
             python3-git python3-yaml file xz-utils
+
+      - name: Check the arm64 emulator
+        run: |
+          QEMU="$(command -v qemu-aarch64-static || command -v qemu-aarch64)"
+          file -L "$QEMU"
+          file -L "$QEMU" | grep -Eq 'statically linked|static-pie linked'
+          ls /proc/sys/fs/binfmt_misc/ | grep -q aarch64
 
       - name: Check out GhostShopper
         uses: actions/checkout@v4
