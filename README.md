@@ -31,9 +31,10 @@ An entry for Kiroween's Resurrection category.
 - [Pi setup](#pi-setup)
 - [Configuration and filter rules](#configuration-and-filter-rules)
 - [Environment variables](#environment-variables)
-- [Using it](#using-it
+- [Using it](#using-it)
 - [Security notes and known risks](#security-notes-and-known-risks)
 - [Development](#development)
+- [License](#license)
 
 ## Hardware setup
 
@@ -69,7 +70,7 @@ You need:
 
    It asks for the Wi-Fi password (or reads it from stdin with `--password-stdin`). It reads the button's Device Info page at `http://192.168.0.1/`, sends the Wi-Fi settings, and prints the serial number, MAC address (in the `aa:bb:cc:dd:ee:ff` form the config uses), firmware version, and battery level. The password is not written to any file or log.
 
-5. Rejoin your normal network. Add the printed MAC to `config.yaml`, and to the router block rule below.
+5. Rejoin your normal network. Add the printed MAC to `config.yaml`.
 
 After setup, a normal press blinks white and then usually red. Red is expected: the button joins your Wi-Fi, then fails to reach Amazon's retired service. The join is all GhostShopper needs.
 
@@ -257,7 +258,7 @@ If a press logs nothing, run `sudo undash discover`: a MAC listed there reached 
 ```
 sudo apt install python3-venv libpcap0.8
 python3 -m venv /opt/ghostshopper/venv
-/opt/ghostshopper/venv/bin/pip install "ghostshopper[pi] @ git+https://github.com/<you>/GhostShopper"
+/opt/ghostshopper/venv/bin/pip install "ghostshopper[pi] @ git+https://github.com/kevinl95/GhostShopper"
 ```
 
 then copy the units from `image/src/modules/ghostshopper/filesystem/root/etc/systemd/system/` and the env template from `.../etc/ghostshopper/env`, and create the `ghostshopper` system user.

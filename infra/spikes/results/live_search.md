@@ -1,7 +1,7 @@
 # Live PriceCrow search through the deployed Buyer
 
 - Run at: 2026-11-29T16:39:31+00:00
-- Runtime: `arn:aws:bedrock-agentcore:us-east-1:514521391809:runtime/ghostshopper_buyer-uf7Y9MHmqb` endpoint `ghostshopper_live`
+- Runtime: `arn:aws:bedrock-agentcore:us-east-1:111122223333:runtime/ghostshopper_buyer-uf7Y9MHmqb` endpoint `ghostshopper_live`
 - Button: Dish soap — query `dawn dish soap`, unit `Fluid Ounces`
 - Job state: **succeeded** after 40 s
 - Browser session: `01M8M2S0VEEG76Z2K79PZZTT8R`
