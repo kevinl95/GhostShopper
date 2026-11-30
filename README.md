@@ -21,19 +21,17 @@ An entry for Kiroween's Resurrection category.
 - You make every purchase. GhostShopper never automates amazon.com: it sends you a link, and you open it and decide.
 - GhostShopper holds no Amazon login, cookie, or card.
 - Nothing on your network accepts inbound connections. Replies arrive over an outbound ntfy stream.
-- It identifies itself as an agent on every website request. See [Agent identification and why GhostShopper does not automate Amazon](#agent-identification-and-why-ghostshopper-does-not-automate-amazon).
+- It identifies itself as an agent on every website request.
 
 ## Contents
 
 - [Hardware setup](#hardware-setup)
-- [Block the buttons from the internet](#block-the-buttons-from-the-internet)
 - [ntfy setup](#ntfy-setup)
 - [AWS setup](#aws-setup)
 - [Pi setup](#pi-setup)
 - [Configuration and filter rules](#configuration-and-filter-rules)
 - [Environment variables](#environment-variables)
-- [Using it](#using-it)
-- [Agent identification and why GhostShopper does not automate Amazon](#agent-identification-and-why-ghostshopper-does-not-automate-amazon)
+- [Using it](#using-it
 - [Security notes and known risks](#security-notes-and-known-risks)
 - [Development](#development)
 
@@ -88,20 +86,6 @@ sudo chown $USER /tmp/dash.pcap
 An empty list means the button did not join your Wi-Fi: check the password, and that the network offers 2.4 GHz with WPA2.
 
 The Device Info page parser is tested against a button with firmware `40018220_US`. Other hardware revisions may lay the page out differently. If a value prints as "not shown", the button still received the Wi-Fi settings. Save the page with `curl -s http://192.168.0.1/ -o dash-page.html` while the button is in setup mode (this request sends no settings) and open an issue with it, with your serial and MAC removed.
-
-## Block the buttons from the internet
-
-Block every button from reaching the internet at your router. GhostShopper only needs the button to join Wi-Fi, which happens before it tries to reach Amazon. Blocking stops the button from talking to Amazon's servers, including any firmware update that could change or end this behavior.
-
-Do it at the router, by MAC address:
-
-1. Give each button a DHCP reservation so it always gets the same IPv4 address.
-2. Add a firewall rule that drops all forwarded traffic from those addresses (or MACs, if your router filters by MAC) to the WAN, on every port and protocol, IPv4 and IPv6. Many routers call this "parental controls", "internet access", or "block device".
-3. Keep local traffic allowed: the button still needs DHCP from the router and Wi-Fi association.
-
-**A DNS blocklist is not enough.** Some Dash buttons may use a hardcoded DNS server such as **1.1.1.1** instead of the one DHCP hands out, so a Pi-hole (or any local DNS filter) alone may never see their lookups. Block the traffic itself at the router. If you also want DNS-level blocking, add a router rule that redirects or drops outbound port 53 and 853 from the buttons.
-
-You can check the block from the Pi: `sudo tcpdump -ni wlan0 ether host <button-mac>` while you press the button should show DHCP and ARP, and no TCP connections that complete.
 
 ## ntfy setup
 
@@ -370,26 +354,12 @@ Logs redact the values of `NTFY_ACCESS_TOKEN`, `NOVA_ACT_API_KEY`, `AWS_SECRET_A
 
 **Status page:** `http://<pi-address>:8080/` shows recent presses and picks live, today's spend against the cap, and for each button the latest list of checked listings with their verdicts.
 
-## Agent identification and why GhostShopper does not automate Amazon
-
-**Why not amazon.com.** The first design had the Buyer read the product page and click Buy Now on amazon.com in the cloud browser. Amazon answers that browser with HTTP 503 ("Sorry! Something went wrong!"), with its default user agent, with an agent user agent, and with cryptographically signed requests (Web Bot Auth). Amazon's [Agent Policy](https://sellercentral.amazon.com/help/hub/reference/external/GS83KH2MA7HM69PH) asks agents not to circumvent measures that block or control agent access. So GhostShopper does not try: no proxies, no home-IP relay, no hiding the agent marker. Its Buyer sends no request to any Amazon store domain, and a route guard aborts any that the page or the model attempts. You do every Amazon interaction yourself.
-
-**How it identifies itself.** Every request GhostShopper makes to a website says it is an agent:
-
-| Where | How |
-|---|---|
-| Cloud browser (Nova Act on AgentCore) | The browser keeps its own user agent (which already names `Amazon-Bedrock-AgentCore-Browser`) with `NovaAct Agent/ghostshopper` appended. Nova Act asks custom user agents to keep the `NovaAct` marker. The override is set on the page before the first navigation and on every new page; the route guard sets the header on any request that still lacks it. Before navigating, the Buyer reads `navigator.userAgent` and stops with `user_agent_unverified` if the token is missing, and it fails the job if any website request leaves without it. Requests to AgentCore's own infrastructure on private IP addresses are the only exception. |
-| Pi (ntfy, AWS, button setup page) | `ghostshopper/0.1 Agent/ghostshopper` |
-
-**Being a good guest on PriceCrow.** PriceCrow's `robots.txt` allows automated access except to its `/go/` redirects, and GhostShopper never requests those: only your phone opens them. The Buyer loads exactly one results page per press, does not page through "load more", adds no delays or human-like pacing, does not solve or bypass any challenge (a challenge page fails the lookup with `site_blocked`), and every instruction to the model starts with: "You are an automated software agent, not a human. If asked whether you are a human, state that you are an automated agent."
-
 ## Security notes and known risks
 
 - **Concurrent picks can exceed the daily spend cap.** The cap counts only picks you marked **Bought it** today. Two picks waiting for your reply at the same time are each checked against bought spend alone, so buying both can go over the cap. You see every price before you buy, so this is a known, accepted risk.
 - **The status page has no login.** It shows no tokens or secrets, but it does show your picks. Keep it on your trusted LAN and never port-forward it. `/internal/press` accepts requests from the Pi itself only.
 - **PriceCrow can change its page.** If its markup changes, lookups fail with `invalid_listings` rather than guessing; update `src/ghostshopper/buyer/runtime/pricecrow.py` and the fixture generator.
 - **Model labels can be wrong.** Nova Act's brand, refill and commercial tags come from the listing titles and cards and are occasionally off (for example a squeeze bottle tagged as a refill). Rules on known numbers (price, size, unit price, Prime) are exact; the tag rules fail closed only when a tag is unknown.
-- **The ntfy token is in the notification payload.** On free ntfy.sh, anyone who knows the notification topic name can read it. See [ntfy setup](#ntfy-setup).
 - **Reply tokens** are 256-bit random values, single use, valid for the decision window, and only their SHA-256 hash is stored.
 
 ## Development
