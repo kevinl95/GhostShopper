@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png" width="320" alt="GhostShopper logo: a ghost carrying a pumpkin candy bucket above the outline of a Dash button, with the tagline Dash buttons back from the dead">
+</p>
+
 # GhostShopper
 
 Amazon shut off Dash buttons in 2019. The hardware still wakes up and joins Wi-Fi when you press it, and GhostShopper listens for that on your home network. A press becomes a price-per-unit lookup on [PriceCrow](https://pricecrow.com), a filtered pick of the best-value listing, and a push notification with a link to it on Amazon. You buy it yourself, then tap **Bought it** or **Skip**.
