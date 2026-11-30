@@ -379,3 +379,7 @@ Replay a capture through the listener: `undash-listener --pcap tests/fixtures/da
 Run one live search through the deployed Buyer with your own AWS identity: `python infra/spikes/live_search.py --config config.yaml` (one PriceCrow page; the report goes to `infra/spikes/results/live_search.md`).
 
 The spec and design live in `.kiro/specs/ghostshopper/`. The AWS spike scripts and results are in `infra/spikes/`.
+
+## License
+
+GhostShopper is released under the [MIT License](LICENSE). Two bundled pieces keep their own licenses: the Anti-Slop skills in `.kiro/skills/` (MIT, Miqdad Badjuber, see the LICENSE file in each folder) and `libatomic.so.1` in the Buyer package (GPLv3 with the GCC Runtime Library Exception, see [AWS setup](#aws-setup)).
